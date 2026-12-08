@@ -81,6 +81,14 @@ cd clipdeck
 
 ---
 
+## Why ClipDeck
+
+ClipDeck started from a daily Linux annoyance: copy something, copy something else, and the first thing is gone — the text from an hour ago, yesterday's screenshot, the command you needed again. Linux desktops keep only the last clipboard item, and the managers that exist felt dated or heavy. ClipDeck keeps everything you copy, one shortcut away, and gets out of the way.
+
+The link cleaner came next. Sharing posts from X meant every link carried `?s=20&t=…`; YouTube adds `?si=`, Instagram `?igsh=`. A [web tool](https://dayahimour.org/en/link-cleaner/) already existed for that — since ClipDeck sees every copy anyway, it now cleans links before you even paste them.
+
+---
+
 ## Features
 
 ### Find anything in a second
