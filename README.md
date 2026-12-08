@@ -107,6 +107,10 @@ Links show their platform, code is set in a monospace font, colours get a live s
 
 Pinned items stay on top and are never pruned — commands, addresses, templates, the snippets you paste every day.
 
+### Edit anything
+
+Fix a typo in a saved command, trim a long log, tweak a snippet before pasting it again: open the preview and press **Edit** (<kbd>Ctrl</kbd>+<kbd>E</kbd>). Works on any text clip, even a megabyte of it, and saving can be undone.
+
 ### Forgiving by design
 
 Deleting shows **Undo** for five seconds. Clearing history always asks first. Right-click any item for every action.
@@ -117,7 +121,7 @@ Dark, light or match-system theme. English and Arabic (right-to-left) interface.
 
 ### Light
 
-About **30 MB of RAM** and **no CPU at idle**: no polling timers, no background threads waking up. Long histories render lazily, thumbnails are cached, and duplicate screenshots are detected without re-encoding.
+Under **60 MB of private memory**, three threads and **no CPU at idle**: no polling timers, no background threads waking up. Long histories render lazily, a megabyte-long clip costs almost nothing until you open it, thumbnails are cached, and duplicate screenshots are detected without re-encoding.
 
 <p align="center">
   <img src="assets/screenshots/popup-dark.png" width="49%" alt="ClipDeck, dark theme">
@@ -173,6 +177,7 @@ Every shortcut can be changed in **Settings → Shortcuts** with a click-and-pre
 | Next / previous filter | <kbd>Tab</kbd> · <kbd>Shift</kbd>+<kbd>Tab</kbd> |
 | Pin / unpin | <kbd>Ctrl</kbd>+<kbd>P</kbd> |
 | Preview | <kbd>Ctrl</kbd>+<kbd>O</kbd> |
+| Edit text *(in the preview)* · save | <kbd>Ctrl</kbd>+<kbd>E</kbd> · <kbd>Ctrl</kbd>+<kbd>S</kbd> |
 | Delete (with undo) | <kbd>Delete</kbd> |
 | Clear unpinned | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Delete</kbd> |
 | Settings | <kbd>Ctrl</kbd>+<kbd>,</kbd> |

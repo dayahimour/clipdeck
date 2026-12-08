@@ -1,7 +1,26 @@
 # Plan — Edit a clip's text (any size)
 
-Status: **planned**, not started. Recorded 2026-12-08 during the promo-video work so it can be picked up
-in a fresh session. Read `AGENTS.md` first.
+Status: **done (2026-12-08)** — on top of the lightweight pass. Read `AGENTS.md` first.
+
+## What shipped
+
+- `ClipStorage.edit_text()` / `undo_edit()` (`storage.py`): in-place update, no schema change; returns a
+  `TextEdit` record (previous columns + any duplicate folded in) so Undo is exact. `updated_at` is not
+  touched (editing is not copying, so the row doesn't jump). Links keep `original_text` while still a link.
+- `ClipPreviewDialog` (`ui/preview_dialog.py`): **Edit** button / <kbd>Ctrl</kbd>+<kbd>E</kbd> (physical key),
+  Save (<kbd>Ctrl</kbd>+<kbd>S</kbd>) / Cancel (<kbd>Esc</kbd>), discard confirmation (also on window close),
+  Save disabled when blank, unchanged or over `max_text_chars` (O(1) checks per keystroke), CRLF preserved.
+  Cleaned links swap the before/after view for an editor and back. Right-click → "Edit text" opens it directly.
+- `app.py`: saves, refreshes list + tray, toast with Undo (the previous text lives only as long as the toast).
+- Measured (offscreen, 924k chars): preview 45–69 ms, enter edit 82 ms, save 20–40 ms; +12 MB while the
+  editor is open, back to baseline (+3.4 MB, flat over repeated edits) after it closes.
+- Tests: `tests/test_edit_text.py` (14 tests). Polish: singular forms via `tr()` `_one` keys.
+
+The original plan follows.
+
+---
+
+Recorded 2026-12-08 during the promo-video work.
 
 ## Why
 

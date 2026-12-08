@@ -4,6 +4,15 @@ All notable changes to **ClipDeck** will be documented in this file.
 
 ## [Unreleased]
 
+### Edit any clip
+- The preview of any text clip has **Edit** (<kbd>Ctrl</kbd>+<kbd>E</kbd>, or "Edit text" in the right-click menu): edit in place, **Save** with <kbd>Ctrl</kbd>+<kbd>S</kbd>, **Cancel** with <kbd>Esc</kbd>. Unsaved changes are never dropped without asking, and every save can be undone from the toast for five seconds.
+- Any size up to the text limit (1,000,000 characters by default): editing always loads the full text first, so a long clip is never saved truncated. A 900,000-character clip opens for editing in under 0.1 s, and its memory is returned when the editor closes.
+- Saving keeps the clip's place and pin, re-detects its type (text, code, link…), and merges it with an identical entry instead of creating a duplicate. A cleaned link keeps its original while it is still a link. Windows (CRLF) line endings are preserved.
+- Images are not editable.
+
+### Polish
+- Singular forms: "1 item", "1 tracking parameter removed" (no more "1 items" / "parameter(s)").
+
 ### Lighter
 - Measured on X11 · XFCE against 1.2.0, both freshly started with `--background`: private memory at idle 66.7 → 57.7 MB, with the window open 74.5 → 62.6 MB; threads 12 → 3; 0 CPU ticks and ~1 wake-up per 30 s at idle.
 - No helper threads: X11 global shortcuts and the Wayland `wl-paste --watch` bridge run on the main event loop (socket notifiers).
