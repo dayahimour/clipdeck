@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import ctypes
-import ctypes.util
+from dataclasses import dataclass
+from functools import lru_cache
 import shutil
 import subprocess
 import time
-from dataclasses import dataclass
+
+from clipdeck.platform import load_shared_lib
 
 TERMINAL_WM_CLASSES = frozenset(
     {
@@ -85,17 +87,17 @@ class _XEvent(ctypes.Union):
     ]
 
 
+_IGNORE_X_ERROR_TYPE = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)
+_IGNORE_X_ERROR_CB = _IGNORE_X_ERROR_TYPE(lambda _dpy, _err: 0)
+_IGNORE_X_ERROR_PTR = ctypes.cast(_IGNORE_X_ERROR_CB, ctypes.c_void_p)
+
+
+@lru_cache(maxsize=1)
 def _load_x11_and_xtst() -> tuple[ctypes.CDLL | None, ctypes.CDLL | None]:
-    x11_path = ctypes.util.find_library("X11") or "libX11.so.6"
-    xtst_path = ctypes.util.find_library("Xtst") or "libXtst.so.6"
-    try:
-        x11 = ctypes.CDLL(x11_path)
-    except OSError:
+    x11 = load_shared_lib(("libX11.so.6", "libX11.so"), "X11")
+    if x11 is None:
         return None, None
-    try:
-        xtst = ctypes.CDLL(xtst_path)
-    except OSError:
-        xtst = None
+    xtst = load_shared_lib(("libXtst.so.6", "libXtst.so"), "Xtst")
 
     x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
     x11.XOpenDisplay.restype = ctypes.c_void_p
@@ -142,6 +144,8 @@ def _load_x11_and_xtst() -> tuple[ctypes.CDLL | None, ctypes.CDLL | None]:
     x11.XFlush.restype = ctypes.c_int
     x11.XSync.argtypes = [ctypes.c_void_p, ctypes.c_int]
     x11.XSync.restype = ctypes.c_int
+    x11.XSetErrorHandler.argtypes = [ctypes.c_void_p]
+    x11.XSetErrorHandler.restype = ctypes.c_void_p
 
     if xtst is not None:
         xtst.XTestFakeKeyEvent.argtypes = [
@@ -168,6 +172,7 @@ def capture_active_window_x11() -> ActiveWindowSnapshot | None:
     display = x11.XOpenDisplay(None)
     if not display:
         return None
+    prev_handler = x11.XSetErrorHandler(_IGNORE_X_ERROR_PTR)
     try:
         root = x11.XDefaultRootWindow(display)
         atom = x11.XInternAtom(display, b"_NET_ACTIVE_WINDOW", 1)
@@ -216,6 +221,7 @@ def capture_active_window_x11() -> ActiveWindowSnapshot | None:
                 parts.append(ctypes.string_at(class_hint.res_class).decode("utf-8", errors="ignore"))
                 x11.XFree(class_hint.res_class)
             wm_class = " ".join(parts)
+        x11.XSync(display, 0)
 
         return ActiveWindowSnapshot(
             window_id=int(win_id),
@@ -223,6 +229,7 @@ def capture_active_window_x11() -> ActiveWindowSnapshot | None:
             is_terminal=is_terminal_class(wm_class),
         )
     finally:
+        x11.XSetErrorHandler(prev_handler)
         x11.XCloseDisplay(display)
 
 
@@ -262,6 +269,7 @@ def paste_into_window_x11(snapshot: ActiveWindowSnapshot | None) -> bool:
     display = x11.XOpenDisplay(None)
     if not display:
         return False
+    prev_handler = x11.XSetErrorHandler(_IGNORE_X_ERROR_PTR)
     try:
         root = x11.XDefaultRootWindow(display)
         if snapshot and snapshot.window_id:
@@ -300,9 +308,10 @@ def paste_into_window_x11(snapshot: ActiveWindowSnapshot | None) -> bool:
         if use_shift:
             xtst.XTestFakeKeyEvent(display, shift_kc, 0, 0)
         xtst.XTestFakeKeyEvent(display, ctrl_kc, 0, 0)
-        x11.XFlush(display)
+        x11.XSync(display, 0)
         return True
     finally:
+        x11.XSetErrorHandler(prev_handler)
         x11.XCloseDisplay(display)
 
 

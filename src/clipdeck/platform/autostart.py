@@ -3,18 +3,22 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 import shutil
 import subprocess
 import sys
-from pathlib import Path
 
 from clipdeck import __app_id__, __app_name__
 from clipdeck.paths import autostart_file_path
 
 
-def _systemd_service_path() -> Path:
+def _systemd_user_dir() -> Path:
     base = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
-    return base / "systemd" / "user" / f"{__app_id__}.service"
+    return base / "systemd" / "user"
+
+
+def _systemd_service_path() -> Path:
+    return _systemd_user_dir() / f"{__app_id__}.service"
 
 
 def _has_systemd_user() -> bool:
@@ -64,9 +68,17 @@ def _systemctl(*args: str) -> int:
 
 
 def is_autostart_enabled() -> bool:
-    if _systemd_service_path().exists() and shutil.which("systemctl"):
-        if _systemctl("is-enabled", f"{__app_id__}.service") == 0:
+    """Check whether autostart is enabled without spawning `systemctl` on the common path."""
+    svc = _systemd_service_path()
+    if svc.exists():
+        user_dir = _systemd_user_dir()
+        unit_name = f"{__app_id__}.service"
+        for target in ("default.target.wants", "graphical-session.target.wants"):
+            if (user_dir / target / unit_name).exists():
+                return True
+        if autostart_file_path().exists():
             return True
+        return False
     return autostart_file_path().exists()
 
 

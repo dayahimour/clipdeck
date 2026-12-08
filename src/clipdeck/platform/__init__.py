@@ -2,10 +2,29 @@
 
 from __future__ import annotations
 
+import ctypes
 import ctypes.util
 import os
 import shutil
 from dataclasses import dataclass
+from functools import lru_cache
+
+
+@lru_cache(maxsize=8)
+def load_shared_lib(sonames: tuple[str, ...], fallback_name: str) -> ctypes.CDLL | None:
+    """Load a shared library directly by SONAME without spawning `ldconfig` subprocesses."""
+    for soname in sonames:
+        try:
+            return ctypes.CDLL(soname)
+        except OSError:
+            continue
+    resolved = ctypes.util.find_library(fallback_name)
+    if resolved:
+        try:
+            return ctypes.CDLL(resolved)
+        except OSError:
+            return None
+    return None
 
 
 @dataclass(frozen=True)
@@ -53,8 +72,8 @@ def detect_session() -> SessionInfo:
     return SessionInfo(
         display_server=ds,
         desktop=desktop,
-        has_x11_libs=bool(ctypes.util.find_library("X11")),
-        has_xtst_lib=bool(ctypes.util.find_library("Xtst")),
+        has_x11_libs=load_shared_lib(("libX11.so.6", "libX11.so"), "X11") is not None,
+        has_xtst_lib=load_shared_lib(("libXtst.so.6", "libXtst.so"), "Xtst") is not None,
         has_wl_paste=shutil.which("wl-paste") is not None,
         has_wtype=shutil.which("wtype") is not None,
     )
@@ -72,11 +91,9 @@ def is_compositing_active(session: SessionInfo | None = None) -> bool:
         return True
     if not info.is_x11 or not info.has_x11_libs:
         return False
-    import ctypes
 
-    try:
-        x11 = ctypes.CDLL(ctypes.util.find_library("X11") or "libX11.so.6")
-    except OSError:
+    x11 = load_shared_lib(("libX11.so.6", "libX11.so"), "X11")
+    if x11 is None:
         return False
     x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
     x11.XOpenDisplay.restype = ctypes.c_void_p

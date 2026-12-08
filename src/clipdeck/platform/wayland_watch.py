@@ -1,20 +1,19 @@
-"""Wayland background clipboard watcher using `wl-paste --watch` when available."""
+"""Wayland background clipboard watcher using `wl-paste --watch` with zero Python threads."""
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
-import threading
 
-from PyQt6.QtCore import QObject, pyqtSignal
+from PyQt6.QtCore import QObject, QSocketNotifier, pyqtSignal
 
 
 class WaylandClipboardWatcher(QObject):
     """Watches Wayland clipboard updates in the background via `wl-paste --watch`.
 
-    On wlroots/KDE Wayland compositors, background Qt windows do not always receive
-    clipboard change notifications while unfocused. Running `wl-paste --watch` bridges
-    that gap cleanly with zero polling.
+    Integrates pipe file descriptors directly with `QSocketNotifier` on the main event
+    loop — zero extra Python threads and zero polling.
     """
 
     clipboard_changed = pyqtSignal()
@@ -22,7 +21,7 @@ class WaylandClipboardWatcher(QObject):
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
         self._procs: list[subprocess.Popen] = []
-        self._stop_event = threading.Event()
+        self._notifiers: list[QSocketNotifier] = []
 
     @staticmethod
     def is_supported() -> bool:
@@ -31,41 +30,63 @@ class WaylandClipboardWatcher(QObject):
     def start(self) -> bool:
         if not self.is_supported():
             return False
-        self._stop_event.clear()
+        self.stop()
         for extra_args in ([], ["--type", "image/png"]):
-            cmd = ["wl-paste", *extra_args, "--watch", "echo", "CHANGED"]
+            cmd = ["wl-paste", *extra_args, "--watch", "echo", "1"]
             try:
                 proc = subprocess.Popen(
                     cmd,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.DEVNULL,
-                    text=True,
                 )
             except OSError:
                 continue
+            if proc.stdout is None:
+                proc.terminate()
+                continue
+            fd = proc.stdout.fileno()
+            os.set_blocking(fd, False)
+            notifier = QSocketNotifier(fd, QSocketNotifier.Type.Read, self)
+            notifier.activated.connect(lambda _fd=fd, p=proc, n=notifier: self._on_pipe_ready(p, n))
             self._procs.append(proc)
-            t = threading.Thread(target=self._reader_loop, args=(proc,), daemon=True)
-            t.start()
+            self._notifiers.append(notifier)
         return bool(self._procs)
 
-    def _reader_loop(self, proc: subprocess.Popen) -> None:
+    def _on_pipe_ready(self, proc: subprocess.Popen, notifier: QSocketNotifier) -> None:
         if proc.stdout is None:
+            notifier.setEnabled(False)
             return
-        for line in proc.stdout:
-            if self._stop_event.is_set():
-                break
-            if line.strip():
-                self.clipboard_changed.emit()
+        try:
+            data = os.read(proc.stdout.fileno(), 256)
+        except BlockingIOError:
+            return
+        except OSError:
+            notifier.setEnabled(False)
+            return
+        if not data:
+            notifier.setEnabled(False)
+            return
+        if data.strip():
+            self.clipboard_changed.emit()
 
     def stop(self) -> None:
-        self._stop_event.set()
+        for notifier in self._notifiers:
+            notifier.setEnabled(False)
+            notifier.deleteLater()
+        self._notifiers.clear()
         for proc in self._procs:
             try:
+                if proc.stdout is not None:
+                    proc.stdout.close()
+            except OSError:
+                pass
+            try:
                 proc.terminate()
-                proc.wait(timeout=1.0)
+                proc.wait(timeout=0.8)
             except Exception:
                 try:
                     proc.kill()
+                    proc.wait(timeout=0.2)
                 except Exception:
                     pass
         self._procs.clear()

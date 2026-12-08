@@ -1,18 +1,15 @@
-"""Native X11 global hotkey daemon and layout-aware keymap helpers using libX11 via ctypes."""
+"""Native X11 global hotkey listener (zero extra threads via QSocketNotifier) and keymap helpers."""
 
 from __future__ import annotations
 
 import ctypes
-import ctypes.util
-import os
-import queue
-import select
-import threading
+from functools import lru_cache
 from typing import Dict
 
-from PyQt6.QtCore import QThread, pyqtSignal
+from PyQt6.QtCore import QObject, QSocketNotifier, pyqtSignal
 
 from clipdeck.config import normalize_shortcut
+from clipdeck.platform import load_shared_lib
 
 # X11 modifier masks
 SHIFT_MASK = 1 << 0
@@ -178,11 +175,10 @@ def parse_shortcut_for_x11(shortcut: str) -> tuple[int, str] | None:
     return mask, keysym
 
 
+@lru_cache(maxsize=1)
 def _load_x11() -> ctypes.CDLL | None:
-    lib_name = ctypes.util.find_library("X11") or "libX11.so.6"
-    try:
-        lib = ctypes.CDLL(lib_name)
-    except OSError:
+    lib = load_shared_lib(("libX11.so.6", "libX11.so"), "X11")
+    if lib is None:
         return None
 
     lib.XOpenDisplay.argtypes = [ctypes.c_char_p]
@@ -225,7 +221,8 @@ def _load_x11() -> ctypes.CDLL | None:
     lib.XNextEvent.restype = ctypes.c_int
     lib.XSync.argtypes = [ctypes.c_void_p, ctypes.c_int]
     lib.XSync.restype = ctypes.c_int
-    lib.XSetErrorHandler.argtypes = [_ERROR_HANDLER_FUNC]
+    # Restype must be c_void_p so the previous C handler pointer can be restored safely.
+    lib.XSetErrorHandler.argtypes = [ctypes.c_void_p]
     lib.XSetErrorHandler.restype = ctypes.c_void_p
     return lib
 
@@ -276,103 +273,108 @@ def resolve_x11_scancode_to_key(scancode: int) -> str:
     return result
 
 
-class X11HotkeyListener(QThread):
-    """Dedicated X11 event-loop thread for live-rebindable global keyboard shortcuts."""
+class X11HotkeyListener(QObject):
+    """Event-driven X11 global shortcut listener integrated directly into Qt's main poll loop.
+
+    Uses a dedicated X11 Display connection watched via `QSocketNotifier` — zero extra
+    OS threads, zero pipes/queues, zero idle CPU, and scoped X11 error trapping so Qt's
+    own XCB error handler is never overwritten globally.
+    """
 
     hotkey_triggered = pyqtSignal(str)
     binding_failed = pyqtSignal(str, str)  # (action_name, shortcut_str)
 
-    def __init__(self, initial_bindings: Dict[str, str] | None = None, parent=None) -> None:
+    def __init__(self, initial_bindings: Dict[str, str] | None = None, parent: QObject | None = None) -> None:
         super().__init__(parent)
-        self._cmd_queue: queue.Queue[tuple[str, object]] = queue.Queue()
-        self._pipe_r, self._pipe_w = os.pipe()
-        self._running = threading.Event()
         self._initial_bindings: dict[str, str] = dict(initial_bindings or {})
         self._saved_bindings: dict[str, str] = dict(initial_bindings or {})
+        self._active_grabs: dict[tuple[int, int], str] = {}
+        self._x11: ctypes.CDLL | None = None
+        self._display: int | None = None
+        self._root: int = 0
+        self._notifier: QSocketNotifier | None = None
+        self._event = _XEvent()
         self._last_error_code = 0
         self._c_error_cb = _ERROR_HANDLER_FUNC(self._handle_x_error)
+        self._c_error_ptr = ctypes.cast(self._c_error_cb, ctypes.c_void_p)
 
     def _handle_x_error(self, _display, err_ptr) -> int:
         if err_ptr:
             self._last_error_code = int(err_ptr.contents.error_code)
         return 0
 
-    def _wake(self) -> None:
-        try:
-            os.write(self._pipe_w, b"1")
-        except OSError:
-            pass
-
-    def update_bindings(self, bindings: dict[str, str]) -> None:
-        """Dynamically rebind global hotkeys without restarting the app."""
-        self._saved_bindings = dict(bindings)
-        self._cmd_queue.put(("rebind", dict(bindings)))
-        self._wake()
-
-    def suspend_grabs(self) -> None:
-        """Temporarily release X11 grabs (e.g., while recording new shortcuts in Settings)."""
-        self._cmd_queue.put(("suspend", None))
-        self._wake()
-
-    def resume_grabs(self) -> None:
-        """Restore previously configured X11 grabs after recording finishes."""
-        self._cmd_queue.put(("rebind", dict(self._saved_bindings)))
-        self._wake()
-
-    def stop(self) -> None:
-        self._cmd_queue.put(("stop", None))
-        self._running.clear()
-        self._wake()
-        self.wait(1500)
-        for fd in (self._pipe_r, self._pipe_w):
-            try:
-                os.close(fd)
-            except OSError:
-                pass
-
-    def run(self) -> None:
+    def start(self) -> bool:
+        if self._display is not None:
+            return True
         x11 = _load_x11()
         if x11 is None:
-            return
-
+            return False
         display = x11.XOpenDisplay(None)
         if not display:
+            return False
+
+        self._x11 = x11
+        self._display = display
+        self._root = int(x11.XDefaultRootWindow(display))
+        x11_fd = int(x11.XConnectionNumber(display))
+
+        self._apply_bindings(self._initial_bindings)
+        self._drain_events()
+
+        self._notifier = QSocketNotifier(x11_fd, QSocketNotifier.Type.Read, self)
+        self._notifier.activated.connect(self._on_x11_ready)
+        return True
+
+    def _sync_with_error_trap(self) -> int:
+        assert self._x11 is not None and self._display is not None
+        self._last_error_code = 0
+        prev = self._x11.XSetErrorHandler(self._c_error_ptr)
+        try:
+            self._x11.XSync(self._display, 0)
+        finally:
+            self._x11.XSetErrorHandler(prev)
+        return self._last_error_code
+
+    def _ungrab_all(self) -> None:
+        if self._x11 is None or self._display is None or not self._active_grabs:
+            self._active_grabs.clear()
             return
-
-        self._running.set()
-        root = x11.XDefaultRootWindow(display)
-        x11_fd = x11.XConnectionNumber(display)
-        x11.XSetErrorHandler(self._c_error_cb)
-
-        active_grabs: dict[tuple[int, int], str] = {}
-
-        def ungrab_all() -> None:
-            for keycode, mod_mask in list(active_grabs.keys()):
+        prev = self._x11.XSetErrorHandler(self._c_error_ptr)
+        try:
+            for keycode, mod_mask in list(self._active_grabs.keys()):
                 for lock_mask in IGNORED_LOCK_MASKS:
-                    x11.XUngrabKey(display, keycode, mod_mask | lock_mask, root)
-            active_grabs.clear()
-            x11.XSync(display, 0)
+                    self._x11.XUngrabKey(self._display, keycode, mod_mask | lock_mask, self._root)
+            self._active_grabs.clear()
+            self._x11.XSync(self._display, 0)
+        finally:
+            self._x11.XSetErrorHandler(prev)
 
-        def apply_bindings(bindings: dict[str, str]) -> None:
-            ungrab_all()
-            for action, shortcut in bindings.items():
-                if not shortcut or not shortcut.strip():
-                    continue
-                parsed = parse_shortcut_for_x11(shortcut)
-                if parsed is None:
-                    self.binding_failed.emit(action, shortcut)
-                    continue
-                mod_mask, keysym_name = parsed
-                keysym = x11.XStringToKeysym(keysym_name.encode("ascii", errors="ignore"))
-                if not keysym:
-                    self.binding_failed.emit(action, shortcut)
-                    continue
-                keycode = int(x11.XKeysymToKeycode(display, keysym))
-                if keycode == 0:
-                    self.binding_failed.emit(action, shortcut)
-                    continue
+    def _apply_bindings(self, bindings: dict[str, str]) -> None:
+        if self._x11 is None or self._display is None:
+            return
+        x11, display, root = self._x11, self._display, self._root
+        self._ungrab_all()
 
-                self._last_error_code = 0
+        for action, shortcut in bindings.items():
+            if not shortcut or not shortcut.strip():
+                continue
+            parsed = parse_shortcut_for_x11(shortcut)
+            if parsed is None:
+                self.binding_failed.emit(action, shortcut)
+                continue
+            mod_mask, keysym_name = parsed
+            keysym = x11.XStringToKeysym(keysym_name.encode("ascii", errors="ignore"))
+            if not keysym:
+                self.binding_failed.emit(action, shortcut)
+                continue
+            keycode = int(x11.XKeysymToKeycode(display, keysym))
+            if keycode == 0:
+                self.binding_failed.emit(action, shortcut)
+                continue
+
+            self._last_error_code = 0
+            prev = x11.XSetErrorHandler(self._c_error_ptr)
+            try:
                 for lock_mask in IGNORED_LOCK_MASKS:
                     x11.XGrabKey(
                         display,
@@ -388,50 +390,58 @@ class X11HotkeyListener(QThread):
                     for lock_mask in IGNORED_LOCK_MASKS:
                         x11.XUngrabKey(display, keycode, mod_mask | lock_mask, root)
                     x11.XSync(display, 0)
-                    self.binding_failed.emit(action, shortcut)
+                    failed = True
                 else:
-                    active_grabs[(keycode, mod_mask)] = action
+                    failed = False
+            finally:
+                x11.XSetErrorHandler(prev)
 
-        apply_bindings(self._initial_bindings)
-        event = _XEvent()
+            if failed:
+                self.binding_failed.emit(action, shortcut)
+            else:
+                self._active_grabs[(keycode, mod_mask)] = action
 
-        try:
-            while self._running.is_set():
-                # Block until X sends a key event or we're woken through the pipe
-                # (rebind / suspend / stop) — no periodic wakeups while idle.
-                # Events Xlib already buffered must be handled before blocking.
-                timeout = 0 if x11.XPending(display) > 0 else None
-                try:
-                    readable, _, _ = select.select([x11_fd, self._pipe_r], [], [], timeout)
-                except (OSError, ValueError):
-                    break
+    def _drain_events(self) -> None:
+        if self._x11 is None or self._display is None:
+            return
+        x11, display = self._x11, self._display
+        while x11.XPending(display) > 0:
+            x11.XNextEvent(display, ctypes.byref(self._event))
+            if self._event.type == KEY_PRESS_EVENT:
+                kc = int(self._event.xkey.keycode)
+                mods = int(self._event.xkey.state) & RELEVANT_MOD_MASK
+                action = self._active_grabs.get((kc, mods))
+                if action:
+                    self.hotkey_triggered.emit(action)
 
-                if self._pipe_r in readable:
-                    try:
-                        os.read(self._pipe_r, 64)
-                    except OSError:
-                        pass
-                    while not self._cmd_queue.empty():
-                        cmd, payload = self._cmd_queue.get_nowait()
-                        if cmd == "stop":
-                            self._running.clear()
-                            break
-                        if cmd == "suspend":
-                            ungrab_all()
-                        elif cmd == "rebind" and isinstance(payload, dict):
-                            apply_bindings(payload)
+    def _on_x11_ready(self, *_args) -> None:
+        self._drain_events()
 
-                if not self._running.is_set():
-                    break
+    def update_bindings(self, bindings: dict[str, str]) -> None:
+        """Dynamically rebind global hotkeys without restarting the app."""
+        self._saved_bindings = dict(bindings)
+        if self._display is not None:
+            self._apply_bindings(self._saved_bindings)
+            self._drain_events()
 
-                while x11.XPending(display) > 0:
-                    x11.XNextEvent(display, ctypes.byref(event))
-                    if event.type == KEY_PRESS_EVENT:
-                        kc = int(event.xkey.keycode)
-                        mods = int(event.xkey.state) & RELEVANT_MOD_MASK
-                        action = active_grabs.get((kc, mods))
-                        if action:
-                            self.hotkey_triggered.emit(action)
-        finally:
-            ungrab_all()
-            x11.XCloseDisplay(display)
+    def suspend_grabs(self) -> None:
+        """Temporarily release X11 grabs (e.g., while recording new shortcuts in Settings)."""
+        if self._display is not None:
+            self._ungrab_all()
+            self._drain_events()
+
+    def resume_grabs(self) -> None:
+        """Restore previously configured X11 grabs after recording finishes."""
+        if self._display is not None:
+            self._apply_bindings(self._saved_bindings)
+            self._drain_events()
+
+    def stop(self) -> None:
+        if self._notifier is not None:
+            self._notifier.setEnabled(False)
+            self._notifier.deleteLater()
+            self._notifier = None
+        if self._display is not None and self._x11 is not None:
+            self._ungrab_all()
+            self._x11.XCloseDisplay(self._display)
+            self._display = None
