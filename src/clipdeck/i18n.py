@@ -28,9 +28,11 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "kind_short_link": "رابط مختصر",
         "meta_tracking_removed": "أُزيل التتبّع",
         "meta_trackers_count": "حُذف {count} من معاملات التتبّع",
+        "meta_trackers_count_one": "حُذف معامل تتبّع واحد",
         "menu_copy_original": "نسخ الرابط الأصلي",
         "menu_copy_clean_text": "نسخ مع تنظيف الروابط",
         "toast_link_cleaned": "نُظّف الرابط — حُذف {count} من معاملات التتبّع",
+        "toast_link_cleaned_one": "نُظّف الرابط — حُذف معامل تتبّع واحد",
         "toast_original_copied": "نُسخ الرابط الأصلي",
         "toast_text_links_cleaned": "نُسخ النص مع تنظيف {count} من الروابط",
         "preview_before": "قبل",
@@ -63,6 +65,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "status_paused": "التسجيل متوقف — لن يُحفظ ما تنسخه الآن.",
         "status_resume": "استئناف",
         "footer_items": "{count} عنصر",
+        "footer_items_one": "عنصر واحد",
         "footer_keep_open": "تبقى مفتوحة",
         "empty_title": "لا شيء هنا بعد",
         "empty_subtitle": "انسخ نصاً أو صورة وسيظهر هنا.\nاضغط {shortcut} لفتح ClipDeck في أي وقت.",
@@ -84,6 +87,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "toast_deleted": "حُذف العنصر",
         "toast_undo": "تراجع",
         "toast_cleared": "مُسحت {count} عناصر",
+        "toast_cleared_one": "مُسح عنصر واحد",
         "toast_paused": "التسجيل متوقف مؤقتاً",
         "toast_resumed": "استؤنف التسجيل",
         "toast_secret_skipped": "لم يُحفظ: نُسخ من مدير كلمات المرور",
@@ -205,10 +209,12 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "kind_image": "Image",
         "kind_short_link": "short link",
         "meta_tracking_removed": "Tracking removed",
-        "meta_trackers_count": "{count} tracking parameter(s) removed",
+        "meta_trackers_count": "{count} tracking parameters removed",
+        "meta_trackers_count_one": "1 tracking parameter removed",
         "menu_copy_original": "Copy original link",
         "menu_copy_clean_text": "Copy with clean links",
-        "toast_link_cleaned": "Link cleaned — {count} tracking parameter(s) removed",
+        "toast_link_cleaned": "Link cleaned — {count} tracking parameters removed",
+        "toast_link_cleaned_one": "Link cleaned — 1 tracking parameter removed",
         "toast_original_copied": "Original link copied",
         "toast_text_links_cleaned": "Copied with {count} link(s) cleaned",
         "preview_before": "Before",
@@ -241,6 +247,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "status_paused": "Recording is paused — new copies aren't saved.",
         "status_resume": "Resume",
         "footer_items": "{count} items",
+        "footer_items_one": "1 item",
         "footer_keep_open": "Stays open",
         "empty_title": "Nothing here yet",
         "empty_subtitle": "Copy some text or an image and it shows up here.\nPress {shortcut} to open ClipDeck anytime.",
@@ -262,6 +269,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "toast_deleted": "Item deleted",
         "toast_undo": "Undo",
         "toast_cleared": "Cleared {count} items",
+        "toast_cleared_one": "Cleared 1 item",
         "toast_paused": "Recording paused",
         "toast_resumed": "Recording resumed",
         "toast_secret_skipped": "Not saved: copied from a password manager",
@@ -376,6 +384,8 @@ _EN_DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 def tr(key: str, lang: str = "ar", **kwargs: object) -> str:
     """Translate a key in the requested language with safe fallback."""
     table = TRANSLATIONS.get(lang, TRANSLATIONS["en"])
+    if kwargs.get("count") == 1 and f"{key}_one" in table:
+        key = f"{key}_one"  # singular form ("1 item", not "1 items")
     text = table.get(key) or TRANSLATIONS["en"].get(key) or key
     if kwargs:
         try:
