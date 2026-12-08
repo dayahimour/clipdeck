@@ -1,0 +1,69 @@
+# Changelog
+
+All notable changes to **ClipDeck** will be documented in this file.
+
+## [1.2.0] - 2026-12-07
+
+### Link cleaning (new)
+- Copied links are cleaned of tracking parameters automatically, offline — ported from the dayahimour.org Link Cleaner: platform-aware rules for X, YouTube, Instagram, TikTok, Facebook, Threads, LinkedIn, Reddit and Spotify (content pages lose their whole tail; timestamps, playlists and carousel slides are kept).
+- Extras: redirect wrappers (Google, Facebook, Instagram, Threads, YouTube, Reddit, LinkedIn, Steam, Tumblr) are unwrapped offline; `utm_*`, `fbclid`, `gclid` and similar are removed on any site without touching its path or fragment; shorteners are recognised but never followed.
+- The clean link replaces the clipboard (only when exactly one link was copied), the original is kept ("Copy original link"), and the same video shared with different share IDs becomes one entry.
+- Link rows show the platform's mark and name; the preview shows the original with removed parts struck through, then the clean link.
+- "Copy with clean links" for free text that contains links; Settings → Privacy gains a Links group and a lifetime "trackers removed" counter.
+
+### Install & first run
+- One-line install: `curl -fsSL https://raw.githubusercontent.com/dayahimour/clipdeck/main/install.sh | bash` (fetches the project with git or curl, no sudo).
+- The interface language now follows the system locale on first run (Arabic for Arabic locales, English otherwise).
+
+### Fixes
+- Empty-state messages (Pinned, search, empty history) were clipped.
+- Copy-only button is back on the selected row; hover shows a preview of long text.
+- Installer: detects missing venv, too-old or incomplete PyQt6 (QtSvg), libxcb-cursor, libXtst, wl-clipboard and GNOME's hidden tray, with per-distro fixes; forces a complete PyQt6 into the venv when the system copy is incomplete.
+- Tray menu is built ahead of time (D-Bus panels showed an empty menu); idle wakeups removed (no polling timers).
+
+## [1.1.0] - 2026-12-07
+
+### Design
+- New visual language: warm graphite / paper neutrals with a single coral accent; content-first list rows instead of boxed cards.
+- New app icon and a panel (tray) icon drawn natively at every size (16–128 px), legible on dark and light panels, with a distinct paused state.
+- Search-first header with an overflow menu; text filter tabs; date sections (Pinned · Today · Yesterday · This week · Older).
+- Row actions appear only on the selected row; hold Ctrl to reveal quick-pick numbers.
+- Settings rebuilt with sidebar navigation, grouped rows, toggle switches and an About page.
+- Themed confirmation dialogs, menus and tooltips; "Match system" theme option.
+- Painted window shadow (no per-frame graphics effect) and automatic square fallback when no compositor is running.
+
+### User experience
+- Undo for deletions (5 s); counts shown after clearing; the tray "Clear unpinned" now asks for confirmation.
+- Right-click context menu on items; Home/End, Ctrl+F; selection follows the pointer only when it actually moves.
+- Lazy rendering of long histories, debounced search, cached thumbnails.
+- Search results show a snippet around the match; Arabic layout keeps Latin text, code and numbers correctly aligned.
+- Re-copying the same text now moves it back to the top.
+- `clipdeck --settings` works even when ClipDeck isn't running; desktop entry gains Settings / Pause actions.
+
+### Security & privacy
+- Data and config directories are created and enforced as owner-only (0700).
+- IPC socket moved from a shared `/tmp` name to `$XDG_RUNTIME_DIR/clipdeck/ipc.sock` with owner-only access; unknown commands are rejected.
+- Content marked secret by password managers (KeePassXC, KDE Wallet, Bitwarden, 1Password …) is never recorded.
+- Search escapes SQL `LIKE` wildcards; stored file names are validated before use.
+- Wayland: clipboard is read through `wl-paste`, so background capture works where Qt alone cannot see it.
+
+### Fixes
+- One malformed value in `settings.json` no longer resets every setting.
+- `systemctl` calls have timeouts; autostart `Exec=` paths are quoted; systemd unit retries until the session is ready.
+- X11 `WM_CLASS` is now `clipdeck` so panels match windows to the launcher.
+- JPEG export flattens transparency onto white instead of black.
+
+## [1.0.0] - 2026-12-06
+
+### Added
+- Modern frameless floating clipboard card UI with Dark and Light themes.
+- Full bilingual support: Arabic (RTL) and English (LTR) with live switching.
+- Automatic capture of text (with URL, Code, Email, and Hex Color swatch detection) and images/screenshots with smooth rounded thumbnails.
+- Relative and exact date/time stamps on every clipboard item.
+- Multi-item pinning anchored at the top of the deck and protected from auto-pruning.
+- Terminal-aware auto-paste (`Ctrl+Shift+V` for terminals, `Ctrl+V` for standard apps) plus copy-only mode (`Shift+Enter`).
+- Live-rebindable X11 global shortcuts (`Super+V`, `Super+Shift+V`) and customizable in-card shortcuts via an interactive key recorder.
+- Wayland compatibility via `clipdeck --toggle` IPC socket and `wl-paste --watch`.
+- Full-content text & image preview modal with PNG/JPEG image export.
+- System tray integration, Privacy/Pause recording mode, and XDG autostart support.
+- Universal Linux installer (`install.sh`), uninstaller (`uninstall.sh`), and automated `pytest` suite.

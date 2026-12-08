@@ -1,0 +1,26 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=ClipDeck
+GenericName=Clipboard Manager
+GenericName[ar]=مدير الحافظة
+Comment=Fast, private, keyboard-first clipboard history for text and images
+Comment[ar]=سجل حافظة سريع وخاص للنصوص والصور، يُدار بلوحة المفاتيح
+Exec=clipdeck --toggle
+Icon=clipdeck
+Terminal=false
+Categories=Utility;
+Keywords=clipboard;history;copy;paste;pin;snippets;حافظة;نسخ;لصق;
+StartupNotify=false
+StartupWMClass=clipdeck
+Actions=Settings;Pause;
+
+[Desktop Action Settings]
+Name=Settings
+Name[ar]=الإعدادات
+Exec=clipdeck --settings
+
+[Desktop Action Pause]
+Name=Pause / Resume Recording
+Name[ar]=إيقاف / استئناف التسجيل
+Exec=clipdeck --pause
