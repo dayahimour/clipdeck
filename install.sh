@@ -67,23 +67,90 @@ fi
 
 family() {
   case " $DISTRO_ID $DISTRO_LIKE " in
-    *" debian "*|*" ubuntu "*) echo debian ;;
-    *" fedora "*|*" rhel "*|*" centos "*) echo fedora ;;
-    *" arch "*) echo arch ;;
+    *" debian "*|*" ubuntu "*) echo debian ;;            # Ubuntu, Mint, Pop!_OS, Kali, elementary, Zorin, MX…
     *" suse "*|*" opensuse "*|*" opensuse-tumbleweed "*|*" opensuse-leap "*) echo suse ;;
+    *" fedora "*|*" rhel "*|*" centos "*|*" mageia "*) echo fedora ;;  # Fedora, RHEL, Alma, Rocky, CentOS, Nobara…
+    *" arch "*) echo arch ;;                             # Arch, Manjaro, EndeavourOS, Garuda, CachyOS…
+    *" alpine "*) echo alpine ;;
+    *" void "*) echo void ;;
     *) echo other ;;
   esac
 }
 FAMILY="$(family)"
 
-# pkg_hint <debian> <fedora> <arch> <suse>
+# pkg_hint <debian> <fedora> <arch> <suse> [<alpine>] [<void>]
+# (alpine/void default to the Arch name, which matches for most X11 libraries)
 pkg_hint() {
   case "$FAMILY" in
     debian) echo "sudo apt install $1" ;;
     fedora) echo "sudo dnf install $2" ;;
     arch)   echo "sudo pacman -S --needed $3" ;;
     suse)   echo "sudo zypper install $4" ;;
+    alpine) echo "sudo apk add ${5:-$3}" ;;
+    void)   echo "sudo xbps-install ${6:-$3}" ;;
     *)      echo "install: $1 (Debian/Ubuntu name) via your package manager" ;;
+  esac
+}
+
+# Package that provides a shared library (by soname), for the families whose package
+# managers can't install by soname directly.
+soname_pkg() {
+  local so="$1" base
+  base="${so%%.so*}"
+  case "$FAMILY" in
+    debian)
+      case "$base" in
+        libglib-2.0|libgthread-2.0|libgobject-2.0) echo "libglib2.0-0" ;;
+        *) # Debian policy: libfoo.so.N -> libfooN, libfoo1.so.N -> libfoo1-N
+          local ver="${so##*.so.}"; ver="${ver%%.*}"
+          base="$(echo "$base" | tr '[:upper:]' '[:lower:]')"
+          case "$base" in *[0-9]) echo "$base-$ver" ;; *) echo "$base$ver" ;; esac ;;
+      esac ;;
+    arch|void)
+      local p=""
+      case "$base" in
+        libxcb-cursor) p=xcb-util-cursor ;;
+        libxcb-icccm|libxcb-ewmh) p=xcb-util-wm ;;
+        libxcb-image) p=xcb-util-image ;;
+        libxcb-keysyms) p=xcb-util-keysyms ;;
+        libxcb-render-util) p=xcb-util-renderutil ;;
+        libxcb-util) p=xcb-util ;;
+        libxkbcommon-x11) p=libxkbcommon-x11 ;;
+        libxkbcommon) p=libxkbcommon ;;
+        libxcb*) p=libxcb ;;
+        libX11*) [ "$FAMILY" = arch ] && p=libx11 || p=libX11 ;;
+        libEGL|libGL|libOpenGL|libGLX) p=libglvnd ;;
+        libfontconfig) p=fontconfig ;;
+        libfreetype) [ "$FAMILY" = arch ] && p=freetype2 || p=freetype ;;
+        libdbus-1) [ "$FAMILY" = arch ] && p=dbus || p=dbus-libs ;;
+        libglib-2.0|libgthread-2.0|libgobject-2.0) [ "$FAMILY" = arch ] && p=glib2 || p=glib ;;
+        *) p="$so" ;;
+      esac
+      echo "$p" ;;
+    *) echo "$so" ;;
+  esac
+}
+
+# One install command for a list of missing sonames.
+missing_libs_hint() {
+  local so pkgs="" arch_tag=""
+  case "$(uname -m)" in x86_64|aarch64|ppc64le|s390x|riscv64) arch_tag="(64bit)" ;; esac
+  for so in "$@"; do
+    case "$FAMILY" in
+      fedora|suse) pkgs="$pkgs '$so()$arch_tag'" ;;  # rpm can install by soname
+      alpine) pkgs="$pkgs so:$so" ;;                 # apk too
+      *) pkgs="$pkgs $(soname_pkg "$so")" ;;
+    esac
+  done
+  pkgs="$(echo "$pkgs" | tr ' ' '\n' | awk 'NF && !seen[$0]++' | tr '\n' ' ')"
+  case "$FAMILY" in
+    debian) echo "sudo apt install $pkgs" ;;
+    fedora) echo "sudo dnf install $pkgs" ;;
+    suse)   echo "sudo zypper install $pkgs" ;;
+    arch)   echo "sudo pacman -S --needed $pkgs" ;;
+    alpine) echo "sudo apk add $pkgs" ;;
+    void)   echo "sudo xbps-install $pkgs" ;;
+    *)      echo "install the packages that provide: $*" ;;
   esac
 }
 
@@ -91,16 +158,32 @@ die() { echo "" >&2; echo "Error: $1" >&2; [ -n "${2:-}" ] && echo "  Fix: $2" >
 warn() { echo "  ! $1"; [ -n "${2:-}" ] && echo "    $2"; }
 
 # ---------------------------------------------------------------- python
-command -v python3 >/dev/null 2>&1 \
-  || die "python3 (3.10 or newer) is required." "$(pkg_hint python3 python3 python python3)"
-
-python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)' \
-  || die "Python $(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])') is too old; ClipDeck needs 3.10+." \
-         "Use a newer distro release, or install python3.10+ from your distro's backports."
+# The newest Python 3.10+ on the system: some distros keep an old `python3` and ship
+# newer ones side by side (openSUSE Leap: 3.6 + python312; RHEL/Alma/Rocky 9: 3.9 + python3.12).
+PY=""
+for cand in python3.14 python3.13 python3.12 python3.11 python3.10 python3; do
+  if command -v "$cand" >/dev/null 2>&1 \
+     && "$cand" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)' 2>/dev/null; then
+    PY="$(command -v "$cand")"
+    break
+  fi
+done
+if [ -z "$PY" ]; then
+  if command -v python3 >/dev/null 2>&1; then
+    die "Python $(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])') is too old; ClipDeck needs 3.10 or newer." \
+        "$(pkg_hint python3.12 python3.12 python python312 python3 python3) — or use a newer release of your distro."
+  fi
+  die "python3 (3.10 or newer) is required." "$(pkg_hint python3 python3 python python3 python3 python3)"
+fi
+PY_NAME="$(basename "$PY")"
+echo "==> Using $PY_NAME ($("$PY" -c 'import sys; print("%d.%d.%d" % sys.version_info[:3])'))"
 
 # Debian/Ubuntu split venv/ensurepip into a separate package.
-python3 -c 'import venv, ensurepip' >/dev/null 2>&1 \
-  || die "Python's venv module is missing." "$(pkg_hint python3-venv python3 python python3)"
+if ! "$PY" -c 'import venv, ensurepip' >/dev/null 2>&1; then
+  VENV_PKG="python3-venv"
+  [ "$PY_NAME" != "python3" ] && VENV_PKG="$PY_NAME-venv"
+  die "Python's venv module is missing." "$(pkg_hint "$VENV_PKG" "$PY_NAME" python "$PY_NAME" "$PY_NAME" "$PY_NAME")"
+fi
 
 mkdir -p "$DATA_DIR" "$BIN_DIR" "$APPS_DIR" "$ICON_ROOT"
 chmod 700 "$DATA_DIR"
@@ -109,7 +192,7 @@ chmod 700 "$DATA_DIR"
 if [ ! -x "$VENV_DIR/bin/python" ]; then
   echo "==> Creating virtual environment at $VENV_DIR"
   rm -rf "$VENV_DIR"
-  python3 -m venv --system-site-packages "$VENV_DIR"
+  "$PY" -m venv --system-site-packages "$VENV_DIR"
 fi
 
 # ---------------------------------------------------------------- PyQt6
@@ -133,7 +216,7 @@ if [ "${QT_STATUS#ok}" = "$QT_STATUS" ]; then
   # python3-pyqt6.qtsvg) would otherwise "satisfy" the requirement and pip
   # would install nothing. The venv copy then shadows the system one.
   "$VENV_DIR/bin/python" -m pip install --quiet --ignore-installed "PyQt6>=6.5.0" \
-    || die "Could not download PyQt6." "$(pkg_hint 'python3-pyqt6 python3-pyqt6.qtsvg' python3-pyqt6 'python-pyqt6 qt6-svg' python3-PyQt6) — then re-run ./install.sh"
+    || die "Could not download PyQt6." "$(pkg_hint 'python3-pyqt6 python3-pyqt6.qtsvg' python3-pyqt6 'python-pyqt6 qt6-svg' python3-PyQt6 'py3-pyqt6 qt6-qtsvg' 'python3-PyQt6 qt6-svg') — then re-run ./install.sh"
   QT_STATUS="$("$VENV_DIR/bin/python" -c "$QT_CHECK" 2>&1 || true)"
   [ "${QT_STATUS#ok}" != "$QT_STATUS" ] || die "PyQt6 still not usable: $QT_STATUS"
   QT_FROM_PIP=1
@@ -144,13 +227,20 @@ echo "==> $QT_STATUS"
 has_lib() { ldconfig -p 2>/dev/null | grep -q "$1" || [ -n "$(find /usr/lib* /lib* -maxdepth 3 -name "$1*" -print -quit 2>/dev/null)" ]; }
 SESSION="${XDG_SESSION_TYPE:-}"
 echo "==> Checking desktop integration ($FAMILY, ${SESSION:-unknown session}, ${XDG_CURRENT_DESKTOP:-unknown desktop})"
-if [ "$QT_FROM_PIP" -eq 1 ] && ! has_lib libxcb-cursor.so.0; then
-  warn "Qt from PyPI needs libxcb-cursor to open windows on X11." \
-       "$(pkg_hint libxcb-cursor0 xcb-util-cursor xcb-util-cursor libxcb-cursor0)"
+# Qt's X11 plugin links a set of xcb/xkb/GL libraries that minimal installs may lack
+# (libxcb-cursor is the usual one). Ask the dynamic loader which are really missing
+# and name the exact packages, instead of guessing.
+QT_XCB="$("$VENV_DIR/bin/python" -c 'import os; from PyQt6.QtCore import QLibraryInfo as L; print(os.path.join(L.path(L.LibraryPath.PluginsPath), "platforms", "libqxcb.so"))' 2>/dev/null || true)"
+MISSING_LIBS=""
+if [ -n "$QT_XCB" ] && [ -f "$QT_XCB" ] && command -v ldd >/dev/null 2>&1; then
+  MISSING_LIBS="$(ldd "$QT_XCB" 2>/dev/null | awk '/not found/ {print $1}' | sort -u | tr '\n' ' ')"
+fi
+if [ -n "${MISSING_LIBS// /}" ]; then
+  warn "Qt can't open windows yet — missing libraries: $MISSING_LIBS" "$(missing_libs_hint $MISSING_LIBS)"
 fi
 if ! has_lib libXtst.so.6; then
   warn "libXtst is missing: auto-paste on X11 won't work (copy still does)." \
-       "$(pkg_hint libxtst6 libXtst libxtst libXtst6)"
+       "$(pkg_hint libxtst6 libXtst libxtst libXtst6 libxtst libXtst)"
 fi
 if [ "$SESSION" = "wayland" ]; then
   command -v wl-paste >/dev/null 2>&1 || warn "Install wl-clipboard for background capture on Wayland." \
