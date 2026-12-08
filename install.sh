@@ -223,13 +223,13 @@ if spec and spec.submodule_search_locations:
 PY
 }
 
-PYQT_SYSTEM_HINT="$(pkg_hint 'python3-pyqt6 python3-pyqt6.qtsvg' python3-pyqt6 'python-pyqt6 qt6-svg' python3-PyQt6 'py3-pyqt6 qt6-qtsvg' 'python3-PyQt6 qt6-svg')"
+PYQT_SYSTEM_HINT="$(pkg_hint 'python3-pyqt6 python3-pyqt6.qtsvg' python3-pyqt6 'python-pyqt6 qt6-svg' python3-PyQt6 py3-qt6 'python3-PyQt6 qt6-svg')"
 QT_STATUS="$("$VENV_DIR/bin/python" -c "$QT_CHECK" 2>&1 || true)"
 QT_FROM_PIP=0
 if [ "${QT_STATUS#ok}" = "$QT_STATUS" ]; then
   # PyPI only has PyQt6 builds for glibc systems; on musl (Alpine…) pip would try to
   # compile Qt bindings from source, which never works on a desktop install.
-  if ldd --version 2>&1 | grep -qi musl; then
+  if ls /lib/ld-musl-* >/dev/null 2>&1; then
     die "PyQt6 from your distribution is needed ($QT_STATUS)." "$PYQT_SYSTEM_HINT — then re-run ./install.sh"
   fi
   echo "==> System PyQt6 not usable ($QT_STATUS); installing PyQt6 from PyPI into the venv..."

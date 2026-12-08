@@ -38,7 +38,8 @@ case " $ID ${ID_LIKE:-} " in
       dejavu-fonts Mesa-libGL1 Mesa-libEGL1 libXtst6 fontconfig findutils gzip tar
     PKG_INSTALL="zypper -n -q install --no-recommends" ;;
   *" fedora "*|*" rhel "*|*" centos "*)
-    dnf -y -q install python3 bash curl xorg-x11-server-Xvfb dbus-daemon dejavu-sans-fonts \
+    # (no "curl": RHEL-family images ship curl-minimal, which provides it and conflicts)
+    dnf -y -q install python3 bash xorg-x11-server-Xvfb dbus-daemon dejavu-sans-fonts \
       mesa-libGL mesa-libEGL libXtst fontconfig findutils which tar gzip
     PKG_INSTALL="dnf -y -q install" ;;
   *" arch "*)
