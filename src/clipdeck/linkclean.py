@@ -428,6 +428,20 @@ def _find_links(text: str) -> list[tuple[int, str]]:
     return [(pos, _TRAILING.sub("", raw)) for pos, raw in found]
 
 
+def same_site(a: str, b: str) -> bool:
+    """True when two links point at the same site: same platform (youtu.be ≡ youtube.com)
+    or, for other sites, the same host ignoring www./m. prefixes."""
+    pa, pb = platform_of(a), platform_of(b)
+    if pa or pb:
+        return pa == pb
+    try:
+        ha = urlsplit(a if "://" in a else f"https://{a}").hostname or ""
+        hb = urlsplit(b if "://" in b else f"https://{b}").hostname or ""
+    except ValueError:
+        return False
+    return bool(ha) and _strip_host(ha) == _strip_host(hb)
+
+
 def has_cleanable_links(text: str, max_scan: int = 65_536) -> bool:
     """Fast early-exit check whether `text` contains at least one link with removable tracking."""
     if not text:

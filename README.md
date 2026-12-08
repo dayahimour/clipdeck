@@ -121,7 +121,7 @@ Dark, light or match-system theme. English and Arabic (right-to-left) interface.
 
 ### Light
 
-Under **60 MB of private memory**, three threads and **no CPU at idle**: no polling timers, no background threads waking up. Long histories render lazily, a megabyte-long clip costs almost nothing until you open it, thumbnails are cached, and duplicate screenshots are detected without re-encoding.
+About **60 MB of private memory**, three threads and **no CPU at idle**: no polling timers, no background threads waking up. Long histories render lazily, a megabyte-long clip costs almost nothing until you open it, thumbnails are cached, and duplicate screenshots are detected without re-encoding.
 
 <p align="center">
   <img src="assets/screenshots/popup-dark.png" width="49%" alt="ClipDeck, dark theme">

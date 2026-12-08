@@ -26,6 +26,9 @@ from clipdeck.ui.theme import Palette, choose_mono_font, dialog_qss, render_svg_
 from clipdeck.ui.widgets import ConfirmDialog, key_event_to_shortcut
 
 _PREVIEW_CHAR_CAP = 120_000
+# Up to this size the editor re-checks "only whitespace?" on every keystroke (a copy of
+# 64 KB is ~0.05 ms); beyond it the check happens when Save is pressed.
+_LIVE_BLANK_CHECK_CHARS = 65_536
 
 
 def _count_words_streaming(text: str) -> int:
@@ -112,6 +115,7 @@ class ClipPreviewDialog(QDialog):
         self._diff_box: QWidget | None = None
         self._trunc_bar: QWidget | None = None
         self._editing = False
+        self._crlf_cache: bool | None = None
         p = palette
 
         self.setLayoutDirection(Qt.LayoutDirection.RightToLeft if lang == "ar" else Qt.LayoutDirection.LeftToRight)
@@ -338,27 +342,46 @@ class ClipPreviewDialog(QDialog):
             return
         doc = self._editor.document()
         length = doc.characterCount() - 1  # O(1); excludes the final paragraph separator
-        too_long = length > self.max_chars
-        self._edit_hint.setText(
-            tr("edit_too_long", self.lang, limit=f"{self.max_chars:,}") if too_long else tr("edit_hint", self.lang)
-        )
-        self._save_btn.setEnabled(doc.isModified() and 0 < length and not too_long)
+        if self._crlf:
+            length += doc.blockCount() - 1  # each LF is saved back as CRLF
+        if 0 < length <= _LIVE_BLANK_CHECK_CHARS and doc.toPlainText().isspace():
+            length = 0  # only whitespace: nothing worth saving
+        if length > self.max_chars:
+            self._set_save_state(False, tr("edit_too_long", self.lang, limit=f"{self.max_chars:,}"))
+        elif length == 0:
+            self._set_save_state(False, tr("edit_empty", self.lang))
+        else:
+            self._set_save_state(doc.isModified(), tr("edit_hint", self.lang))
+
+    def _set_save_state(self, enabled: bool, hint: str) -> None:
+        self._save_btn.setEnabled(enabled)
+        self._edit_hint.setText(hint)
+
+    @property
+    def _crlf(self) -> bool:
+        """True when the clip used Windows line endings throughout (QPlainTextEdit shows them as LF)."""
+        if self._crlf_cache is None:
+            original = self._full_text
+            crlf = original.count("\r\n")
+            self._crlf_cache = bool(crlf) and crlf == original.count("\n")
+        return self._crlf_cache
 
     def _edited_text(self) -> str:
         assert self._editor is not None
         text = self._editor.toPlainText()
-        original = self._full_text
-        # QPlainTextEdit turns CRLF into LF; keep Windows line endings if the clip used them.
-        crlf = original.count("\r\n")
-        if crlf and crlf == original.count("\n"):
-            text = text.replace("\n", "\r\n")
-        return text
+        return text.replace("\n", "\r\n") if self._crlf else text
 
     def save_edit(self) -> None:
         if not self._editing or self._editor is None or not self._save_btn.isEnabled():
             return
         text = self._edited_text()
-        if not text.strip():
+        # Re-check what is actually saved: the live checks are O(1) approximations, and
+        # the dialog must never close as "saved" when the app would refuse the text.
+        if not text or text.isspace():
+            self._set_save_state(False, tr("edit_empty", self.lang))
+            return
+        if len(text) > self.max_chars:
+            self._set_save_state(False, tr("edit_too_long", self.lang, limit=f"{self.max_chars:,}"))
             return
         if text == self._full_text:
             self._leave_edit_mode(restore=False)

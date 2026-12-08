@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from clipdeck.linkclean import (
+    same_site,
     clean_links_in_text,
     clean_single_link,
     clean_url,
@@ -111,3 +112,12 @@ def test_platform_of():
     assert platform_of("https://www.youtube.com/watch?v=1") == "youtube"
     assert platform_of("vm.tiktok.com/xyz") == "tiktok"
     assert platform_of("https://example.com") is None
+
+
+def test_same_site():
+    assert same_site("https://youtu.be/abc?t=42", "https://youtu.be/abc")
+    assert same_site("https://www.youtube.com/watch?v=abc", "https://youtu.be/abc")  # same platform
+    assert same_site("https://example.com/a", "https://www.example.com/b")
+    assert not same_site("https://github.com/x", "https://youtu.be/abc")
+    assert not same_site("https://example.com", "https://other.org")
+    assert not same_site("not a link", "https://example.com")

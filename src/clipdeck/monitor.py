@@ -357,17 +357,19 @@ class ClipboardMonitor(QObject):
             # buffer — on X11 every QMimeData.data()/text() call is a new selection transfer.
             max_utf8_bytes = self.config.max_text_chars * 4
             text: str | None = None
-            for fmt in ("text/plain;charset=utf-8", "UTF8_STRING"):
+            for fmt in ("text/plain;charset=utf-8", "UTF8_STRING", "text/plain"):  # Qt6 reads all as UTF-8
                 if mime.hasFormat(fmt):
                     raw_ba = mime.data(fmt)
                     if raw_ba.size() > max_utf8_bytes:
                         del raw_ba
                         trim_process_memory()
                         return
+                    if raw_ba.size() == 0:
+                        continue  # advertised but empty: try the next format
                     text = bytes(raw_ba).decode("utf-8", errors="replace")
                     del raw_ba
                     break
-            if text is None:
+            if not text:
                 text = self._clipboard.text(QClipboard.Mode.Clipboard)
             is_large = len(text) >= 65_536
             self._capture_text(text)

@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterable
 
+from clipdeck.linkclean import same_site
 from clipdeck.paths import database_path, enforce_private_file, images_dir, thumbnails_dir
 
 _HEX_COLOR_RE = re.compile(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")
@@ -596,8 +597,8 @@ class ClipStorage:
         recomputed. If the new text equals another entry, that entry is folded into
         this one (pinned if either was, copy counts summed) so history never holds
         duplicates. A cleaned link keeps the link exactly as copied
-        (``original_text``) while it is still a link; once the text is no longer a
-        link, that before/after pair no longer applies and is dropped.
+        (``original_text``) while it is still a link to the same site; otherwise that
+        before/after pair no longer applies and is dropped.
 
         Returns None when nothing was saved: unknown/non-text item, blank text, or
         text identical to what is stored.
@@ -623,7 +624,13 @@ class ClipStorage:
                 return None
             previous = {col: row[col] for col in (*self._EDIT_CONTENT_COLS, *self._EDIT_MERGE_COLS)}
 
-            keep_original = subtype == "url" and row["original_text"]
+            # The link as first copied stays meaningful (before/after view, "Copy original")
+            # only while the edit is still a link to the same site — e.g. adding a timestamp.
+            keep_original = (
+                subtype == "url"
+                and row["original_text"]
+                and same_site(new_text.strip(), (row["text_content"] or "").strip())
+            )
             pinned, pinned_at = int(row["pinned"]), row["pinned_at"]
             copy_count, created_at = int(row["copy_count"]), float(row["created_at"])
 

@@ -852,7 +852,15 @@ class Toast(QFrame):
     def _on_fade_done(self) -> None:
         if self._effect.opacity() <= 0.01:
             self.hide()
-            self._callback = None
+
+    def hideEvent(self, event) -> None:
+        # Hidden any way (fade-out, or the window closing mid-toast): drop the action
+        # callback now — it can hold large data (e.g. a clip's previous text for Undo).
+        self._timer.stop()
+        self._fade.stop()
+        self._effect.setOpacity(0.0)
+        self._callback = None
+        super().hideEvent(event)
 
     def _on_action(self) -> None:
         cb = self._callback

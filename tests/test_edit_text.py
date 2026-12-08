@@ -14,6 +14,7 @@ from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication
 
 from clipdeck.app import ClipDeckApp
+from clipdeck.i18n import tr
 from clipdeck.platform import SessionInfo
 from clipdeck.storage import ClipStorage, text_metrics
 from clipdeck.ui import preview_dialog as preview_mod
@@ -114,9 +115,18 @@ def test_cleaned_link_keeps_original_while_it_is_still_a_link(storage: ClipStora
     storage.edit_text(a.id, "https://youtu.be/abc?t=42")
     item = storage.get_item(a.id)
     assert item.original_text == "https://youtu.be/abc?si=TRACK" and item.trackers_removed == 1
+    storage.edit_text(a.id, "https://www.youtube.com/watch?v=abc&t=42")  # same platform, other host
+    assert storage.get_item(a.id).original_text == "https://youtu.be/abc?si=TRACK"
     storage.edit_text(a.id, "watch this later")
     item = storage.get_item(a.id)
     assert item.subtype == "text" and item.original_text is None and item.trackers_removed == 0
+
+
+def test_cleaned_link_edited_to_another_site_drops_original(storage: ClipStorage):
+    a = storage.add_text("https://youtu.be/abc", original_text="https://youtu.be/abc?si=TRACK", trackers_removed=1)
+    storage.edit_text(a.id, "https://github.com/dayahimour/clipdeck")
+    item = storage.get_item(a.id)
+    assert item.subtype == "url" and item.original_text is None and item.trackers_removed == 0
 
 
 def test_large_text_round_trips_through_the_editor_without_truncation(storage: ClipStorage):
@@ -184,6 +194,9 @@ def test_dialog_save_disabled_when_blank_or_over_limit(storage: ClipStorage):
         assert "5" in dlg._edit_hint.text()
         replace_all("12345")
         assert dlg._save_btn.isEnabled()
+        replace_all("   \n  ")  # only whitespace: disabled, with the reason shown
+        assert not dlg._save_btn.isEnabled()
+        assert dlg._edit_hint.text() == tr("edit_empty", "ar")
     finally:
         dlg.deleteLater()
 
@@ -241,6 +254,63 @@ def test_crlf_text_keeps_its_line_endings(storage: ClipStorage):
         assert saved == ["a\r\nb\r\nc\r\nd"]
     finally:
         dlg.deleteLater()
+
+
+def test_crlf_clip_counts_restored_carriage_returns_against_the_limit(storage: ClipStorage):
+    item = storage.get_item(storage.add_text("a\r\nb").id)  # 4 chars stored
+    dlg = _dialog(item, max_chars=6, start_editing=True)
+    try:
+        saved: list[str] = []
+        dlg.edit_saved.connect(lambda _cid, text: saved.append(text))
+        dlg.editor.moveCursor(dlg.editor.textCursor().MoveOperation.End)
+        dlg.editor.insertPlainText("\nc")  # editor shows 5 chars, but saving needs 7
+        assert not dlg._save_btn.isEnabled()
+        assert "6" in dlg._edit_hint.text()
+        dlg._save_btn.setEnabled(True)  # even if forced, Save must not "succeed" silently
+        dlg.save_edit()
+        assert saved == [] and dlg.is_editing
+        dlg.editor.textCursor().deletePreviousChar()  # "a\nb\n" → 6 chars as CRLF
+        assert dlg._save_btn.isEnabled()
+        dlg.save_edit()
+        assert saved == ["a\r\nb\r\n"]
+    finally:
+        dlg.deleteLater()
+
+
+def test_toast_drops_its_callback_when_hidden_early():
+    from PyQt6.QtWidgets import QWidget
+
+    from clipdeck.ui.widgets import Toast
+
+    _app()
+    host = QWidget()
+    host.resize(300, 200)
+    toast = Toast(host)
+    big = "x" * 1_000_000
+    host.show()
+    toast.show_message("Saved", action_text="Undo", on_action=lambda b=big: None, duration_ms=5000)
+    assert toast._callback is not None
+    host.hide()  # the window closes mid-toast (Esc / paste)
+    toast.hide()
+    assert toast._callback is None and not toast._timer.isActive()
+    host.deleteLater()
+
+
+def test_monitor_falls_back_when_utf8_format_is_empty(storage: ClipStorage):
+    from PyQt6.QtCore import QMimeData
+
+    from clipdeck.config import AppConfig
+    from clipdeck.monitor import ClipboardMonitor
+
+    app = _app()
+    mon = ClipboardMonitor(storage, AppConfig())
+    mime = QMimeData()
+    mime.setData("text/plain;charset=utf-8", b"")  # advertised, but empty
+    mime.setData("text/plain", "from the next format".encode())
+    app.clipboard().setMimeData(mime)
+    mon._process_clipboard()
+    assert [i.text_content for i in storage.list_items()] == ["from the next format"]
+    mon.deleteLater()
 
 
 def test_link_edit_swaps_diff_for_editor_and_back(storage: ClipStorage):
