@@ -191,6 +191,19 @@ class ClipItem:
 
 
 @dataclass
+class TextEdit:
+    """What `ClipStorage.edit_text` changed, so `undo_edit` can restore it exactly."""
+
+    clip_id: int
+    #: the edited row after saving (summary: text capped like list rows)
+    item: ClipItem
+    #: the row's previous content columns (including the full previous text)
+    previous: dict[str, object]
+    #: a duplicate entry that was folded into the edited one, as it was
+    merged: dict[str, object] | None = None
+
+
+@dataclass
 class StorageStats:
     """Summary counts and disk usage of clipboard history."""
 
@@ -560,6 +573,131 @@ class ClipStorage:
                 (clip_id,),
             ).fetchone()
             return self._row_to_item(row) if row else None
+
+    # ------------------------------------------------------------------ editing
+    _EDIT_CONTENT_COLS = (
+        "subtype",
+        "content_hash",
+        "text_content",
+        "preview_text",
+        "byte_size",
+        "original_text",
+        "trackers_removed",
+        "char_count",
+        "line_count",
+    )
+    _EDIT_MERGE_COLS = ("pinned", "pinned_at", "copy_count", "created_at")
+
+    def edit_text(self, clip_id: int, new_text: str) -> TextEdit | None:
+        """Replace a text clip's content in place; returns what changed (for Undo).
+
+        The row keeps its id and its place in the list (``updated_at`` is untouched:
+        editing is not copying). Hash, size, subtype, preview and metrics are
+        recomputed. If the new text equals another entry, that entry is folded into
+        this one (pinned if either was, copy counts summed) so history never holds
+        duplicates. A cleaned link keeps the link exactly as copied
+        (``original_text``) while it is still a link; once the text is no longer a
+        link, that before/after pair no longer applies and is dropped.
+
+        Returns None when nothing was saved: unknown/non-text item, blank text, or
+        text identical to what is stored.
+        """
+        if "\x00" in new_text:
+            new_text = new_text.replace("\x00", "")
+        if not new_text or new_text.isspace():
+            return None
+
+        encoded = new_text.encode("utf-8", errors="replace")
+        byte_len = len(encoded)
+        content_hash = hashlib.sha256(b"text:" + encoded).hexdigest()
+        del encoded
+        subtype = classify_text(new_text)
+        preview = make_text_preview(new_text)
+        chars, lines = text_metrics(new_text)
+
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM clips WHERE id = ? AND kind = 'text'", (clip_id,)
+            ).fetchone()
+            if row is None or row["content_hash"] == content_hash:
+                return None
+            previous = {col: row[col] for col in (*self._EDIT_CONTENT_COLS, *self._EDIT_MERGE_COLS)}
+
+            keep_original = subtype == "url" and row["original_text"]
+            pinned, pinned_at = int(row["pinned"]), row["pinned_at"]
+            copy_count, created_at = int(row["copy_count"]), float(row["created_at"])
+
+            merged: dict[str, object] | None = None
+            dup = self._conn.execute(
+                "SELECT * FROM clips WHERE content_hash = ? AND id != ?", (content_hash, clip_id)
+            ).fetchone()
+            if dup is not None:
+                merged = {key: dup[key] for key in dup.keys()}
+                if int(dup["pinned"]) and not pinned:
+                    pinned, pinned_at = 1, dup["pinned_at"]
+                copy_count += int(dup["copy_count"])
+                created_at = min(created_at, float(dup["created_at"]))
+                # Text hashes are namespaced ("text:"), so the duplicate is a text row: no files.
+                self._conn.execute("DELETE FROM clips WHERE id = ?", (int(dup["id"]),))
+
+            self._conn.execute(
+                """
+                UPDATE clips
+                SET subtype = ?, content_hash = ?, text_content = ?, preview_text = ?, byte_size = ?,
+                    original_text = ?, trackers_removed = ?, char_count = ?, line_count = ?,
+                    pinned = ?, pinned_at = ?, copy_count = ?, created_at = ?
+                WHERE id = ?
+                """,
+                (
+                    subtype,
+                    content_hash,
+                    new_text,
+                    preview,
+                    byte_len,
+                    row["original_text"] if keep_original else None,
+                    int(row["trackers_removed"] or 0) if keep_original else 0,
+                    chars,
+                    lines,
+                    pinned,
+                    pinned_at,
+                    copy_count,
+                    created_at,
+                    clip_id,
+                ),
+            )
+            self._conn.commit()
+            if byte_len > 65_536 or len(row["text_content"] or "") > 65_536:
+                self._conn.execute("PRAGMA shrink_memory;")
+            item = self.get_summary_item(clip_id)
+        assert item is not None
+        return TextEdit(clip_id=clip_id, item=item, previous=previous, merged=merged)
+
+    def undo_edit(self, edit: TextEdit) -> ClipItem | None:
+        """Put back exactly what `edit_text` replaced (and any entry it folded in)."""
+        prev = edit.previous
+        with self._lock:
+            if self._conn.execute("SELECT 1 FROM clips WHERE id = ?", (edit.clip_id,)).fetchone() is None:
+                return None  # deleted in the meantime: nothing to restore into
+            # The old text may have been copied again since the edit, creating a new row
+            # with the old hash; it is the same content, so it gives way to the restore.
+            self._conn.execute(
+                "DELETE FROM clips WHERE content_hash = ? AND id != ?", (prev["content_hash"], edit.clip_id)
+            )
+            cols = list(self._EDIT_CONTENT_COLS)
+            if edit.merged is not None:
+                cols += self._EDIT_MERGE_COLS
+            self._conn.execute(
+                f"UPDATE clips SET {', '.join(f'{c} = ?' for c in cols)} WHERE id = ?",
+                (*(prev[c] for c in cols), edit.clip_id),
+            )
+            if edit.merged is not None:
+                names = list(edit.merged)
+                self._conn.execute(
+                    f"INSERT OR IGNORE INTO clips ({', '.join(names)}) VALUES ({', '.join('?' * len(names))})",
+                    tuple(edit.merged[n] for n in names),
+                )
+            self._conn.commit()
+            return self.get_summary_item(edit.clip_id)
 
     def get_item(self, clip_id: int) -> ClipItem | None:
         with self._lock:

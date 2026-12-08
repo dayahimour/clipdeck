@@ -130,6 +130,7 @@ class ClipDeckApp(QObject):
         popup.copy_clean_text_requested.connect(self._on_copy_clean_text)
         popup.pin_requested.connect(self._on_toggle_pin)
         popup.preview_requested.connect(self._on_preview_item)
+        popup.edit_requested.connect(self._on_edit_item)
         popup.delete_requested.connect(self._on_delete_item)
         popup.clear_unpinned_requested.connect(self._on_clear_unpinned)
         popup.pause_toggle_requested.connect(self.toggle_pause)
@@ -499,7 +500,10 @@ class ClipDeckApp(QObject):
             self._popup.refresh_list(reset_scroll=True)
         QTimer.singleShot(0, self._post_dialog_trim)
 
-    def _on_preview_item(self, clip_id: int) -> None:
+    def _on_edit_item(self, clip_id: int) -> None:
+        self._on_preview_item(clip_id, start_editing=True)
+
+    def _on_preview_item(self, clip_id: int, start_editing: bool = False) -> None:
         from clipdeck.ui.preview_dialog import ClipPreviewDialog
 
         item = self.storage.get_item(clip_id)
@@ -517,8 +521,11 @@ class ClipDeckApp(QObject):
                 palette=get_palette(self.config.theme),
                 lang=self.config.language,
                 auto_paste=self.config.auto_paste,
+                max_chars=self.config.max_text_chars,
+                start_editing=start_editing and item.kind == "text",
                 parent=popup,
             )
+            dlg.edit_saved.connect(self._on_edit_saved)
             dlg.copy_requested.connect(self._on_preview_copy)
             dlg.copy_original_requested.connect(self._on_copy_original)
             dlg.pin_requested.connect(self._on_toggle_pin)
@@ -534,6 +541,33 @@ class ClipDeckApp(QObject):
             else:
                 self._on_popup_hidden()
             QTimer.singleShot(0, self._post_dialog_trim)
+
+    def _on_edit_saved(self, clip_id: int, text: str) -> None:
+        """Save an edited clip in place and offer Undo (same 5 s window as delete)."""
+        if len(text) > self.config.max_text_chars:
+            return  # the editor never offers Save past the limit; guard anyway
+        edit = self.storage.edit_text(clip_id, text)
+        del text
+        if edit is None:
+            return
+        self._history_changed()
+        if self._popup is not None:
+            self._popup.refresh_list()
+            if self._popup.isVisible():
+                # The toast holds the previous text only until it fades out.
+                self._popup.show_toast(
+                    tr("toast_edited", self.config.language),
+                    action_text=tr("toast_undo", self.config.language),
+                    on_action=lambda e=edit: self._undo_edit(e),
+                    duration_ms=UNDO_WINDOW_MS,
+                )
+
+    def _undo_edit(self, edit) -> None:
+        if self.storage.undo_edit(edit) is None:
+            return
+        self._history_changed()
+        if self._popup is not None:
+            self._popup.refresh_list()
 
     def _on_preview_copy(self, clip_id: int, auto_paste: bool) -> None:
         if auto_paste:

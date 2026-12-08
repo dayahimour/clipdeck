@@ -7,7 +7,7 @@ import shutil
 from pathlib import Path
 
 from PyQt6.QtCore import QSize, Qt, QUrl, pyqtSignal
-from PyQt6.QtGui import QColor, QDesktopServices, QImage, QPainter, QPixmap, QResizeEvent
+from PyQt6.QtGui import QColor, QDesktopServices, QImage, QKeyEvent, QPainter, QPixmap, QResizeEvent
 from PyQt6.QtWidgets import (
     QDialog,
     QFileDialog,
@@ -23,6 +23,7 @@ from clipdeck.i18n import format_bytes, format_full_datetime, tr
 from clipdeck.linkclean import PLATFORM_NAMES, clean_url
 from clipdeck.storage import ClipItem
 from clipdeck.ui.theme import Palette, choose_mono_font, dialog_qss, render_svg_icon
+from clipdeck.ui.widgets import ConfirmDialog, key_event_to_shortcut
 
 _PREVIEW_CHAR_CAP = 120_000
 
@@ -40,6 +41,7 @@ def _count_words_streaming(text: str) -> int:
                 words += 1
                 in_word = True
     return words
+
 
 _KIND_LABEL = {
     "url": "kind_link",
@@ -84,6 +86,7 @@ class ClipPreviewDialog(QDialog):
     copy_requested = pyqtSignal(int, bool)  # (clip_id, auto_paste)
     copy_original_requested = pyqtSignal(int)
     pin_requested = pyqtSignal(int)
+    edit_saved = pyqtSignal(int, str)  # (clip_id, full new text)
 
     def __init__(
         self,
@@ -93,6 +96,8 @@ class ClipPreviewDialog(QDialog):
         palette: Palette,
         lang: str,
         auto_paste: bool,
+        max_chars: int = 1_000_000,
+        start_editing: bool = False,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -101,6 +106,12 @@ class ClipPreviewDialog(QDialog):
         self.palette_tokens = palette
         self.lang = lang
         self.auto_paste = auto_paste
+        self.max_chars = max_chars
+        self._full_text = (item.text_content or "") if item.kind == "text" else ""
+        self._editor: QPlainTextEdit | None = None
+        self._diff_box: QWidget | None = None
+        self._trunc_bar: QWidget | None = None
+        self._editing = False
         p = palette
 
         self.setLayoutDirection(Qt.LayoutDirection.RightToLeft if lang == "ar" else Qt.LayoutDirection.LeftToRight)
@@ -112,6 +123,7 @@ class ClipPreviewDialog(QDialog):
         root = QVBoxLayout(self)
         root.setContentsMargins(22, 18, 22, 16)
         root.setSpacing(12)
+        self._root = root
 
         # Header: kind + meta
         kind = tr(_KIND_LABEL.get(item.subtype if item.kind == "text" else "image", "kind_text"), lang)
@@ -120,6 +132,8 @@ class ClipPreviewDialog(QDialog):
             if res is not None and res.platform:
                 kind = PLATFORM_NAMES[res.platform]
         title = QLabel(kind)
+        self._title = title
+        self._view_title = kind
         # Absolute alignment: Latin names like "YouTube" must still sit on the right in Arabic.
         title.setAlignment(
             (Qt.AlignmentFlag.AlignRight if lang == "ar" else Qt.AlignmentFlag.AlignLeft) | Qt.AlignmentFlag.AlignAbsolute
@@ -147,30 +161,18 @@ class ClipPreviewDialog(QDialog):
 
         # Body
         if item.kind == "text" and item.original_text:
-            root.addWidget(self._build_link_diff(item), 1)
+            self._diff_box = self._build_link_diff(item)
+            root.addWidget(self._diff_box, 1)
         elif item.kind == "image":
             pix = QPixmap(str(image_path)) if image_path and image_path.exists() else QPixmap()
             root.addWidget(_ImageStage(pix), 1)
         else:
-            full_text = item.text_content or ""
-            editor = QPlainTextEdit()
-            editor.setReadOnly(True)
+            full_text = self._full_text
             truncated = len(full_text) > _PREVIEW_CHAR_CAP
+            editor = self._make_editor(truncated)
             editor.setPlainText(full_text[:_PREVIEW_CHAR_CAP] if truncated else full_text)
-            editor.setTextInteractionFlags(
-                Qt.TextInteractionFlag.TextSelectableByMouse | Qt.TextInteractionFlag.TextSelectableByKeyboard
-            )
-            if item.subtype in ("code", "url", "color", "email"):
-                editor.setFont(choose_mono_font(10))
-                editor.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
-                editor.setLineWrapMode(
-                    QPlainTextEdit.LineWrapMode.NoWrap
-                    if (item.subtype == "code" or truncated)
-                    else QPlainTextEdit.LineWrapMode.WidgetWidth
-                )
-            elif truncated:
-                editor.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
             root.addWidget(editor, 1)
+            self._editor = editor
             if truncated:
                 bar = QWidget()
                 blay = QHBoxLayout(bar)
@@ -182,17 +184,15 @@ class ClipPreviewDialog(QDialog):
                 blay.addWidget(note, 1)
                 load_btn = QPushButton(tr("btn_show_full_text", lang))
                 load_btn.setObjectName("GhostBtn")
-
-                def _load_full() -> None:
-                    editor.setPlainText(full_text)
-                    bar.hide()
-
-                load_btn.clicked.connect(_load_full)
+                load_btn.clicked.connect(self._load_full_text)
                 blay.addWidget(load_btn)
                 root.addWidget(bar)
+                self._trunc_bar = bar
 
-        # Actions
-        btns = QHBoxLayout()
+        # Actions (view mode)
+        self._view_bar = QWidget()
+        btns = QHBoxLayout(self._view_bar)
+        btns.setContentsMargins(0, 0, 0, 0)
         btns.setSpacing(8)
         pin_btn = QPushButton(tr("tooltip_unpin" if item.pinned else "tooltip_pin", lang))
         pin_btn.setObjectName("GhostBtn")
@@ -200,6 +200,13 @@ class ClipPreviewDialog(QDialog):
         pin_btn.clicked.connect(self._on_pin)
         btns.addWidget(pin_btn)
 
+        if item.kind == "text":
+            edit_btn = QPushButton(tr("btn_edit", lang))
+            edit_btn.setObjectName("GhostBtn")
+            edit_btn.setIcon(render_svg_icon("edit", p.text_secondary, 15))
+            edit_btn.setToolTip("Ctrl+E")
+            edit_btn.clicked.connect(self.enter_edit_mode)
+            btns.addWidget(edit_btn)
         if item.kind == "image" and image_path and image_path.exists():
             save_btn = QPushButton(tr("btn_save_image", lang))
             save_btn.setObjectName("GhostBtn")
@@ -227,10 +234,203 @@ class ClipPreviewDialog(QDialog):
             paste_btn.setDefault(True)
             paste_btn.clicked.connect(self._on_copy_paste)
             btns.addWidget(paste_btn)
+            self._view_default = paste_btn
         else:
             copy_btn.setObjectName("PrimaryBtn")
             copy_btn.setDefault(True)
-        root.addLayout(btns)
+            self._view_default = copy_btn
+        root.addWidget(self._view_bar)
+
+        # Actions (edit mode) — built now (a few widgets), shown only while editing.
+        self._edit_bar = QWidget()
+        ebl = QHBoxLayout(self._edit_bar)
+        ebl.setContentsMargins(0, 0, 0, 0)
+        ebl.setSpacing(8)
+        self._edit_hint = QLabel(tr("edit_hint", lang))
+        self._edit_hint.setObjectName("RowHint")
+        # Absolute alignment: the hint starts with Latin "Ctrl+S", which would otherwise
+        # pull it to the left (next to the buttons) in the Arabic UI.
+        self._edit_hint.setAlignment(
+            (Qt.AlignmentFlag.AlignRight if lang == "ar" else Qt.AlignmentFlag.AlignLeft)
+            | Qt.AlignmentFlag.AlignAbsolute
+            | Qt.AlignmentFlag.AlignVCenter
+        )
+        ebl.addWidget(self._edit_hint, 1)
+        cancel_btn = QPushButton(tr("btn_cancel", lang))
+        cancel_btn.clicked.connect(self.cancel_edit)
+        ebl.addWidget(cancel_btn)
+        self._save_btn = QPushButton(tr("btn_save", lang))
+        self._save_btn.setObjectName("PrimaryBtn")
+        self._save_btn.clicked.connect(self.save_edit)
+        ebl.addWidget(self._save_btn)
+        self._edit_bar.hide()
+        root.addWidget(self._edit_bar)
+
+        if start_editing and item.kind == "text":
+            self.enter_edit_mode()
+
+    # ------------------------------------------------------------------ editing
+    @property
+    def is_editing(self) -> bool:
+        return self._editing
+
+    @property
+    def editor(self) -> QPlainTextEdit | None:
+        return self._editor
+
+    def _make_editor(self, wide: bool) -> QPlainTextEdit:
+        editor = QPlainTextEdit()
+        editor.setReadOnly(True)
+        editor.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse | Qt.TextInteractionFlag.TextSelectableByKeyboard
+        )
+        subtype = self.item.subtype
+        if subtype in ("code", "url", "color", "email"):
+            editor.setFont(choose_mono_font(10))
+            editor.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
+            editor.setLineWrapMode(
+                QPlainTextEdit.LineWrapMode.NoWrap
+                if (subtype == "code" or wide)
+                else QPlainTextEdit.LineWrapMode.WidgetWidth
+            )
+        elif wide:
+            editor.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        return editor
+
+    def _load_full_text(self) -> None:
+        if self._trunc_bar is not None and self._editor is not None:
+            self._editor.setPlainText(self._full_text)
+            self._trunc_bar.hide()
+            self._trunc_bar = None
+
+    def enter_edit_mode(self) -> None:
+        """Make the clip's full text editable in place (Save / Cancel replace the actions)."""
+        if self._editing or self.item.kind != "text":
+            return
+        if self._editor is None:
+            # Cleaned link: edit the clean link; the before/after diff comes back on cancel.
+            self._editor = self._make_editor(False)
+            self._editor.setPlainText(self._full_text)
+            idx = self._root.indexOf(self._diff_box) if self._diff_box is not None else 2
+            self._root.insertWidget(idx, self._editor, 1)
+            if self._diff_box is not None:
+                self._diff_box.hide()
+        else:
+            # Never save a truncated view: load every character before editing.
+            self._load_full_text()
+        editor = self._editor
+        editor.setReadOnly(False)
+        editor.setTextInteractionFlags(Qt.TextInteractionFlag.TextEditorInteraction)
+        editor.document().setModified(False)
+        editor.document().clearUndoRedoStacks()
+        editor.document().contentsChanged.connect(self._update_save_state)
+        editor.document().modificationChanged.connect(self._update_save_state)
+        self._editing = True
+        self._title.setText(tr("edit_title", self.lang))
+        self._view_bar.hide()
+        self._edit_bar.show()
+        self._view_default.setDefault(False)
+        self._update_save_state()
+        editor.setFocus()
+
+    def _update_save_state(self, *_args) -> None:
+        if not self._editing or self._editor is None:
+            return
+        doc = self._editor.document()
+        length = doc.characterCount() - 1  # O(1); excludes the final paragraph separator
+        too_long = length > self.max_chars
+        self._edit_hint.setText(
+            tr("edit_too_long", self.lang, limit=f"{self.max_chars:,}") if too_long else tr("edit_hint", self.lang)
+        )
+        self._save_btn.setEnabled(doc.isModified() and 0 < length and not too_long)
+
+    def _edited_text(self) -> str:
+        assert self._editor is not None
+        text = self._editor.toPlainText()
+        original = self._full_text
+        # QPlainTextEdit turns CRLF into LF; keep Windows line endings if the clip used them.
+        crlf = original.count("\r\n")
+        if crlf and crlf == original.count("\n"):
+            text = text.replace("\n", "\r\n")
+        return text
+
+    def save_edit(self) -> None:
+        if not self._editing or self._editor is None or not self._save_btn.isEnabled():
+            return
+        text = self._edited_text()
+        if not text.strip():
+            return
+        if text == self._full_text:
+            self._leave_edit_mode(restore=False)
+            return
+        self._editing = False
+        self.edit_saved.emit(self.item.id, text)
+        self.accept()
+
+    def _has_unsaved_changes(self) -> bool:
+        return self._editing and self._editor is not None and self._editor.document().isModified()
+
+    def _confirm_discard(self) -> bool:
+        if not self._has_unsaved_changes():
+            return True
+        return ConfirmDialog.ask(
+            self,
+            self.palette_tokens,
+            self.lang,
+            tr("edit_discard_title", self.lang),
+            tr("edit_discard_body", self.lang),
+            tr("btn_discard", self.lang),
+        )
+
+    def cancel_edit(self) -> None:
+        if self._editing and self._confirm_discard():
+            self._leave_edit_mode(restore=True)
+
+    def _leave_edit_mode(self, *, restore: bool) -> None:
+        editor = self._editor
+        assert editor is not None
+        doc = editor.document()
+        doc.contentsChanged.disconnect(self._update_save_state)
+        doc.modificationChanged.disconnect(self._update_save_state)
+        self._editing = False
+        if self._diff_box is not None:
+            # Back to the link's before/after view; drop the temporary editor.
+            self._root.removeWidget(editor)
+            editor.deleteLater()
+            self._editor = None
+            self._diff_box.show()
+        else:
+            if restore:
+                editor.setPlainText(self._full_text)
+            editor.setReadOnly(True)
+            editor.setTextInteractionFlags(
+                Qt.TextInteractionFlag.TextSelectableByMouse | Qt.TextInteractionFlag.TextSelectableByKeyboard
+            )
+        self._title.setText(self._view_title)
+        self._edit_bar.hide()
+        self._view_bar.show()
+        self._view_default.setDefault(True)
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        seq = key_event_to_shortcut(event)  # physical key: works on Arabic layouts too
+        if self._editing:
+            if event.key() == Qt.Key.Key_Escape and not event.modifiers():
+                self.cancel_edit()
+                return
+            if seq == "Ctrl+S":
+                self.save_edit()
+                return
+        elif seq == "Ctrl+E" and self.item.kind == "text":
+            self.enter_edit_mode()
+            return
+        super().keyPressEvent(event)
+
+    def reject(self) -> None:
+        # Window close (or Esc outside editing) must not silently drop unsaved edits.
+        if self._editing and not self._confirm_discard():
+            return
+        self._editing = False
+        super().reject()
 
     def _build_link_diff(self, item: ClipItem) -> QWidget:
         """Before (removed parts struck through) and after (clean) — all text HTML-escaped."""

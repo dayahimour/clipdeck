@@ -85,6 +85,7 @@ class ClipPopupWindow(QWidget):
     copy_clean_text_requested = pyqtSignal(int)
     pin_requested = pyqtSignal(int)
     preview_requested = pyqtSignal(int)
+    edit_requested = pyqtSignal(int)
     delete_requested = pyqtSignal(int)
     clear_unpinned_requested = pyqtSignal()
     pause_toggle_requested = pyqtSignal()
@@ -498,6 +499,10 @@ class ClipPopupWindow(QWidget):
         pv = QAction(render_svg_icon("eye", p.text_secondary, 16), tr("tooltip_preview", lang), menu)
         pv.triggered.connect(lambda: self.preview_requested.emit(cid))
         menu.addAction(pv)
+        if row.item.kind == "text":
+            ed = QAction(render_svg_icon("edit", p.text_secondary, 16), tr("menu_edit", lang), menu)
+            ed.triggered.connect(lambda: self.edit_requested.emit(cid))
+            menu.addAction(ed)
         menu.addSeparator()
         d = QAction(render_svg_icon("trash", p.danger, 16), tr("tooltip_delete", lang), menu)
         d.triggered.connect(lambda: self.delete_requested.emit(cid))
