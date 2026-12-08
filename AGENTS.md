@@ -161,6 +161,12 @@ CI (`.github/workflows/ci.yml`) runs compileall + pytest on Python 3.10 and 3.12
 - **GitHub account billing lock** (Dec 2026, resolved by GitHub Support, ticket #5118104): a declined
   card authorization hold locks Actions account-wide even on the Free plan. Symptom: jobs end in
   ~2 s with zero steps and the annotation "account is locked due to a billing issue".
+  Fixed by the maintainer with GitHub Support; **verified 2026-12-09**: the last locked run was
+  2026-12-08 15:47 UTC (`b58a3da`, 4 s, no steps); every run since passed with all steps on
+  Python 3.10 and 3.12 (latest: run 48117855257 on `fc22000`). If the symptom returns, contact
+  Support with the same ticket number before changing the workflow.
+- **CI on Windows/macOS is free here:** GitHub-hosted runners (`windows-latest`, `macos-latest`)
+  cost nothing for public repositories; minutes only count on private ones (macOS ×10).
 
 ## 10. Releasing
 
