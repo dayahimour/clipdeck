@@ -16,9 +16,11 @@ for arg in "$@"; do
   fi
 done
 
-if command -v systemctl >/dev/null 2>&1 && systemctl --user list-unit-files clipdeck.service >/dev/null 2>&1; then
+# Only touch systemd when *this* installation's unit file exists.
+UNIT_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/clipdeck.service"
+if [ -f "$UNIT_FILE" ] && command -v systemctl >/dev/null 2>&1; then
   systemctl --user disable --now clipdeck.service >/dev/null 2>&1 || true
-  rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/clipdeck.service"
+  rm -f "$UNIT_FILE"
   systemctl --user daemon-reload >/dev/null 2>&1 || true
 fi
 
