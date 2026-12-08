@@ -15,12 +15,14 @@ from __future__ import annotations
 from dataclasses import dataclass
 from functools import lru_cache
 from importlib import resources
+import os
+from pathlib import Path
+import re
 
 from PyQt6.QtCore import QByteArray, QRectF, Qt
 from PyQt6.QtGui import (
     QColor,
     QFont,
-    QFontDatabase,
     QGuiApplication,
     QIcon,
     QLinearGradient,
@@ -124,6 +126,62 @@ DARK_PALETTE = GRAPHITE
 LIGHT_PALETTE = PAPER
 
 
+def _detect_desktop_dark_from_configs() -> bool | None:
+    """Lightweight dark-mode detection from standard Linux desktop configs (zero GTK3 load)."""
+    gtk_env = os.environ.get("GTK_THEME", "").strip().lower()
+    if gtk_env:
+        if "dark" in gtk_env or "black" in gtk_env:
+            return True
+        if "light" in gtk_env:
+            return False
+
+    cfg_root = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config"))
+
+    # XFCE xsettings.xml (e.g. <property name="ThemeName" type="string" value="Greybird-dark"/>)
+    xfce_xml = cfg_root / "xfce4" / "xfconf" / "xfce-perchannel-xml" / "xsettings.xml"
+    if xfce_xml.is_file():
+        try:
+            raw = xfce_xml.read_text(encoding="utf-8", errors="ignore")[:8192]
+            m = re.search(r'name="ThemeName"[^>]*value="([^"]+)"', raw)
+            if m:
+                val = m.group(1).lower()
+                return ("dark" in val) or ("black" in val)
+        except OSError:
+            pass
+
+    # GTK 4 / GTK 3 settings.ini
+    for rel in ("gtk-4.0/settings.ini", "gtk-3.0/settings.ini"):
+        ini = cfg_root / rel
+        if ini.is_file():
+            try:
+                raw = ini.read_text(encoding="utf-8", errors="ignore")[:8192]
+                m_pref = re.search(r"^\s*gtk-application-prefer-dark-theme\s*=\s*(\S+)", raw, re.M)
+                if m_pref and m_pref.group(1).strip().lower() in ("1", "true", "yes"):
+                    return True
+                m_name = re.search(r"^\s*gtk-theme-name\s*=\s*(.+)$", raw, re.M)
+                if m_name:
+                    val = m_name.group(1).strip().lower()
+                    if val:
+                        return ("dark" in val) or ("black" in val)
+            except OSError:
+                pass
+
+    # KDE kdeglobals
+    kde = cfg_root / "kdeglobals"
+    if kde.is_file():
+        try:
+            raw = kde.read_text(encoding="utf-8", errors="ignore")[:16384]
+            m_cs = re.search(r"^\s*ColorScheme\s*=\s*(.+)$", raw, re.M)
+            if m_cs:
+                val = m_cs.group(1).strip().lower()
+                if val:
+                    return "dark" in val
+        except OSError:
+            pass
+
+    return None
+
+
 def system_prefers_dark() -> bool:
     """Best-effort detection of the desktop's dark/light preference."""
     app = QGuiApplication.instance()
@@ -136,9 +194,15 @@ def system_prefers_dark() -> bool:
                 return False
         except AttributeError:
             pass
-        # Fall back to the window colour of the platform palette.
+
+    cfg_pref = _detect_desktop_dark_from_configs()
+    if cfg_pref is not None:
+        return cfg_pref
+
+    if app is not None:
+        # Fall back to the window colour of the platform palette (ignore Qt's generic #efefef fallback).
         win = QGuiApplication.palette().window().color()
-        if win.isValid() and win.alpha() > 0:
+        if win.isValid() and win.alpha() > 0 and win.name().lower() != "#efefef":
             return win.lightness() < 128
     return True
 
@@ -154,13 +218,8 @@ def get_palette(theme: str) -> Palette:
 
 
 # --------------------------------------------------------------------------- type
-def _pick_family(candidates: list[str], fallback: str) -> str:
-    families = set(QFontDatabase.families())
-    return next((f for f in candidates if f in families), fallback)
-
-
 def choose_ui_font(lang: str = "ar", point_size: float = 10) -> QFont:
-    """Pick the cleanest installed UI font for Arabic RTL or English LTR."""
+    """Pick the cleanest installed UI font for Arabic RTL or English LTR without enumerating all system fonts."""
     if lang == "ar":
         candidates = [
             "IBM Plex Sans Arabic",
@@ -169,10 +228,12 @@ def choose_ui_font(lang: str = "ar", point_size: float = 10) -> QFont:
             "Rubik",
             "Ubuntu Sans",
             "DejaVu Sans",
+            "Sans Serif",
         ]
     else:
-        candidates = ["Inter", "Ubuntu Sans", "Noto Sans", "Cantarell", "Ubuntu", "DejaVu Sans"]
-    font = QFont(_pick_family(candidates, "Sans Serif"))
+        candidates = ["Inter", "Ubuntu Sans", "Noto Sans", "Cantarell", "Ubuntu", "DejaVu Sans", "Sans Serif"]
+    font = QFont()
+    font.setFamilies(candidates)
     font.setPointSizeF(point_size)
     font.setHintingPreference(QFont.HintingPreference.PreferVerticalHinting)
     font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
@@ -180,11 +241,8 @@ def choose_ui_font(lang: str = "ar", point_size: float = 10) -> QFont:
 
 
 def choose_mono_font(point_size: float = 9) -> QFont:
-    family = _pick_family(
-        ["JetBrains Mono", "Ubuntu Sans Mono", "IBM Plex Mono", "Noto Sans Mono", "DejaVu Sans Mono"],
-        "Monospace",
-    )
-    font = QFont(family)
+    font = QFont()
+    font.setFamilies(["JetBrains Mono", "Ubuntu Sans Mono", "IBM Plex Mono", "Noto Sans Mono", "DejaVu Sans Mono", "Monospace"])
     font.setPointSizeF(point_size)
     font.setStyleHint(QFont.StyleHint.Monospace)
     return font
@@ -237,7 +295,7 @@ _SVG_BODIES: dict[str, str] = {
 }
 
 
-@lru_cache(maxsize=512)
+@lru_cache(maxsize=96)
 def render_svg_pixmap(name: str, color: str = "#EDEBE7", size: int = 18, dpr: float = 0.0) -> QPixmap:
     body = _SVG_BODIES.get(name, _SVG_BODIES["text"])
     svg = (_ICON_HEAD + body + "</svg>").replace("CURRENT", color)
@@ -265,7 +323,7 @@ def logo_svg_bytes() -> bytes:
     return resources.files("clipdeck.resources").joinpath("clipdeck.svg").read_bytes()
 
 
-@lru_cache(maxsize=32)
+@lru_cache(maxsize=8)
 def render_logo_pixmap(size: int = 64, dpr: float = 2.0) -> QPixmap:
     renderer = QSvgRenderer(QByteArray(logo_svg_bytes()))
     pix = QPixmap(int(size * dpr), int(size * dpr))
@@ -282,7 +340,7 @@ def render_logo_pixmap(size: int = 64, dpr: float = 2.0) -> QPixmap:
 def app_icon() -> QIcon:
     """Multi-resolution application icon (window, dialogs, task switcher)."""
     icon = QIcon()
-    for s in (16, 22, 24, 32, 48, 64, 128, 256):
+    for s in (16, 24, 32, 48, 64, 128):
         icon.addPixmap(render_logo_pixmap(s, 1.0))
     return icon
 
@@ -359,7 +417,7 @@ def render_tray_pixmap(size: int, paused: bool = False) -> QPixmap:
 
 def tray_icon(paused: bool = False) -> QIcon:
     icon = QIcon()
-    for s in (16, 20, 22, 24, 32, 48, 64, 128):
+    for s in (16, 20, 22, 24, 32, 48):
         icon.addPixmap(render_tray_pixmap(s, paused))
     return icon
 
@@ -917,7 +975,7 @@ def dialog_qss(p: Palette) -> str:
     return build_dialog_qss(p).replace("CHEVRON_PATH", chevron_icon_path(p.text_muted))
 
 
-@lru_cache(maxsize=64)
+@lru_cache(maxsize=24)
 def render_platform_pixmap(platform: str, mono_color: str, size: int = 18, dpr: float = 2.0) -> QPixmap | None:
     """Brand mark for a link's platform (YouTube, X, …), crisp at `size` px."""
     from clipdeck.ui.platform_marks import MARKS, MONO_MARKS
@@ -938,3 +996,4 @@ def render_platform_pixmap(platform: str, mono_color: str, size: int = 18, dpr: 
     renderer.render(painter, QRectF(0, 0, size, size))
     painter.end()
     return pix
+
