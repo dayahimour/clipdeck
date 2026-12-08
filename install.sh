@@ -113,11 +113,11 @@ if [ ! -x "$VENV_DIR/bin/python" ]; then
 fi
 
 # ---------------------------------------------------------------- PyQt6
-# Needs >= 6.5 *and* the QtSvg/QtNetwork modules (separate packages on some distros).
+# Needs >= 6.5 *and* the QtSvg module (separate package on some distros).
 QT_CHECK='
 import sys
 try:
-    from PyQt6 import QtCore, QtGui, QtWidgets, QtSvg, QtNetwork  # noqa: F401
+    from PyQt6 import QtCore, QtGui, QtWidgets, QtSvg  # noqa: F401
 except Exception as exc:
     print(f"missing: {exc}"); sys.exit(1)
 if QtCore.PYQT_VERSION < 0x060500:

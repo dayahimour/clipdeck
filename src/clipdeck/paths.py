@@ -2,25 +2,31 @@
 
 Clipboard history routinely contains secrets (passwords, tokens, private
 messages), so every directory ClipDeck owns is created — and kept — private to
-the current user (mode 0700). Files inside inherit that protection because the
-directory itself cannot be traversed by anyone else.
+the current user (mode 0700), symlinked paths are refused, and sensitive files
+are locked to owner-only (mode 0600).
 """
 
 from __future__ import annotations
 
 import os
+import stat
 import tempfile
 from pathlib import Path
 
 from clipdeck import __app_id__
 
 PRIVATE_DIR_MODE = 0o700
+PRIVATE_FILE_MODE = 0o600
 
 
 def _private_dir(path: Path) -> Path:
-    """Create `path` (and parents) and make sure it is only accessible by the owner."""
+    """Create `path` (and parents) and make sure it is a real directory owned only by the user."""
+    if path.is_symlink():
+        raise PermissionError(f"Refusing symlinked directory: {path}")
     path.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIR_MODE)
-    st = path.stat()
+    st = path.lstat()
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+        raise PermissionError(f"{path} is not a real directory")
     if hasattr(os, "getuid") and st.st_uid != os.getuid():
         # Someone else pre-created this directory (e.g. a squatted /tmp name): refuse it.
         raise PermissionError(f"{path} is not owned by the current user")
@@ -30,6 +36,23 @@ def _private_dir(path: Path) -> Path:
         except OSError:
             pass
     return path
+
+
+def enforce_private_file(path: Path) -> None:
+    """Ensure an existing file is not a symlink, is owned by current user, and has mode 0600."""
+    try:
+        st = path.lstat()
+    except FileNotFoundError:
+        return
+    if stat.S_ISLNK(st.st_mode):
+        raise PermissionError(f"Refusing symlinked file: {path}")
+    if hasattr(os, "getuid") and st.st_uid != os.getuid():
+        raise PermissionError(f"{path} is not owned by the current user")
+    if (st.st_mode & 0o777) != PRIVATE_FILE_MODE:
+        try:
+            path.chmod(PRIVATE_FILE_MODE)
+        except OSError:
+            pass
 
 
 def _xdg(var: str, fallback: Path) -> Path:
@@ -82,7 +105,7 @@ def runtime_dir() -> Path:
     private folder under the temp dir — never a shared, guessable /tmp name.
     """
     base = _xdg("XDG_RUNTIME_DIR", Path())
-    if str(base) not in ("", ".") and base.is_dir() and os.access(base, os.W_OK):
+    if str(base) not in ("", ".") and base.is_dir() and not base.is_symlink() and os.access(base, os.W_OK):
         return _private_dir(base / __app_id__)
     uid = os.getuid() if hasattr(os, "getuid") else 0
     return _private_dir(Path(tempfile.gettempdir()) / f"{__app_id__}-{uid}")
