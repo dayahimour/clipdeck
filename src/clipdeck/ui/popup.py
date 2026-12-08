@@ -5,6 +5,7 @@ from __future__ import annotations
 import time
 from typing import Callable, Iterable
 
+from PyQt6 import sip
 from PyQt6.QtCore import (
     QEasingCurve,
     QEvent,
@@ -646,7 +647,11 @@ class ClipPopupWindow(QWidget):
         self._render_more(target)
 
         self._set_selected_index(min(prev_index, len(self._rows) - 1), scroll=False)
-        QTimer.singleShot(0, lambda v=scroll_val: self.scroll_area.verticalScrollBar().setValue(v))
+        QTimer.singleShot(0, lambda v=scroll_val: self._restore_scroll(v))
+
+    def _restore_scroll(self, value: int) -> None:
+        if not sip.isdeleted(self.scroll_area):  # the window may be gone by the time this runs
+            self.scroll_area.verticalScrollBar().setValue(value)
 
     def _clear_list(self) -> None:
         while self.clips_layout.count() > 1:
