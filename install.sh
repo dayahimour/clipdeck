@@ -207,18 +207,47 @@ if QtCore.PYQT_VERSION < 0x060500:
     print(f"too old: PyQt6 {QtCore.PYQT_VERSION_STR}"); sys.exit(1)
 print(f"ok: PyQt6 {QtCore.PYQT_VERSION_STR} / Qt {QtCore.QT_VERSION_STR}")
 '
+# Shared libraries PyQt6's own modules and Qt's X11 plugin can't find (asked from
+# the dynamic loader, all at once, so the user gets one complete install command).
+qt_missing_libs() {
+  "$VENV_DIR/bin/python" - 2>/dev/null <<'PY' | xargs -r ldd 2>/dev/null | awk '/not found/ {print $1}' | sort -u | tr '\n' ' '
+import glob, importlib.util, os
+spec = importlib.util.find_spec("PyQt6")
+if spec and spec.submodule_search_locations:
+    d = list(spec.submodule_search_locations)[0]
+    for name in ("QtCore", "QtGui", "QtWidgets", "QtSvg"):
+        for f in glob.glob(os.path.join(d, name + ".*so")):
+            print(f)
+    for f in glob.glob(os.path.join(d, "Qt6", "plugins", "platforms", "libqxcb.so")):
+        print(f)
+PY
+}
+
+PYQT_SYSTEM_HINT="$(pkg_hint 'python3-pyqt6 python3-pyqt6.qtsvg' python3-pyqt6 'python-pyqt6 qt6-svg' python3-PyQt6 'py3-pyqt6 qt6-qtsvg' 'python3-PyQt6 qt6-svg')"
 QT_STATUS="$("$VENV_DIR/bin/python" -c "$QT_CHECK" 2>&1 || true)"
 QT_FROM_PIP=0
 if [ "${QT_STATUS#ok}" = "$QT_STATUS" ]; then
+  # PyPI only has PyQt6 builds for glibc systems; on musl (Alpine…) pip would try to
+  # compile Qt bindings from source, which never works on a desktop install.
+  if ldd --version 2>&1 | grep -qi musl; then
+    die "PyQt6 from your distribution is needed ($QT_STATUS)." "$PYQT_SYSTEM_HINT — then re-run ./install.sh"
+  fi
   echo "==> System PyQt6 not usable ($QT_STATUS); installing PyQt6 from PyPI into the venv..."
   "$VENV_DIR/bin/python" -m pip install --quiet --upgrade pip 2>/dev/null || true
   # --ignore-installed: an incomplete *system* PyQt6 (e.g. Ubuntu without
   # python3-pyqt6.qtsvg) would otherwise "satisfy" the requirement and pip
   # would install nothing. The venv copy then shadows the system one.
-  "$VENV_DIR/bin/python" -m pip install --quiet --ignore-installed "PyQt6>=6.5.0" \
-    || die "Could not download PyQt6." "$(pkg_hint 'python3-pyqt6 python3-pyqt6.qtsvg' python3-pyqt6 'python-pyqt6 qt6-svg' python3-PyQt6 'py3-pyqt6 qt6-qtsvg' 'python3-PyQt6 qt6-svg') — then re-run ./install.sh"
+  # --only-binary: never try to compile PyQt6 (needs a full Qt SDK).
+  "$VENV_DIR/bin/python" -m pip install --quiet --ignore-installed --only-binary=:all: "PyQt6>=6.5.0" \
+    || die "Could not download PyQt6 for this system." "$PYQT_SYSTEM_HINT — then re-run ./install.sh"
   QT_STATUS="$("$VENV_DIR/bin/python" -c "$QT_CHECK" 2>&1 || true)"
-  [ "${QT_STATUS#ok}" != "$QT_STATUS" ] || die "PyQt6 still not usable: $QT_STATUS"
+  if [ "${QT_STATUS#ok}" = "$QT_STATUS" ]; then
+    MISSING_LIBS="$(qt_missing_libs)"
+    if [ -n "${MISSING_LIBS// /}" ]; then
+      die "Qt needs system libraries that are missing: $MISSING_LIBS" "$(missing_libs_hint $MISSING_LIBS) — then re-run ./install.sh"
+    fi
+    die "PyQt6 still not usable: $QT_STATUS"
+  fi
   QT_FROM_PIP=1
 fi
 echo "==> $QT_STATUS"
