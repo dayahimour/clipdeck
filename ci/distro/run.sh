@@ -39,6 +39,13 @@ case " $ID ${ID_LIKE:-} " in
     PKG_INSTALL="zypper -n -q install --no-recommends" ;;
   *" fedora "*|*" rhel "*|*" centos "*)
     # (no "curl": RHEL-family images ship curl-minimal, which provides it and conflicts)
+    # RHEL 10 dropped the X server (its desktop is GNOME on Wayland only); for this
+    # X11 smoke test, take Xvfb from EPEL when the base repos no longer have it.
+    if ! dnf -q list --available xorg-x11-server-Xvfb >/dev/null 2>&1; then
+      say "No Xvfb in the base repos (RHEL 10+: Wayland-only desktop); trying EPEL for the test"
+      dnf -y -q install epel-release >/dev/null 2>&1 || true
+      dnf config-manager --set-enabled crb >/dev/null 2>&1 || true
+    fi
     dnf -y -q install python3 bash xorg-x11-server-Xvfb dbus-daemon dejavu-sans-fonts \
       mesa-libGL mesa-libEGL libXtst fontconfig findutils which tar gzip
     PKG_INSTALL="dnf -y -q install" ;;
