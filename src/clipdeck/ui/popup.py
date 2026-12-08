@@ -43,7 +43,7 @@ from PyQt6.QtWidgets import (
 
 from clipdeck.config import AppConfig
 from clipdeck.i18n import section_key, tr
-from clipdeck.linkclean import clean_links_in_text
+from clipdeck.linkclean import has_cleanable_links
 from clipdeck.storage import ClipItem, ClipStorage
 from clipdeck.ui.theme import (
     Palette,
@@ -89,6 +89,7 @@ class ClipPopupWindow(QWidget):
     pause_toggle_requested = pyqtSignal()
     settings_requested = pyqtSignal()
     quit_requested = pyqtSignal()
+    popup_hidden = pyqtSignal()
 
     CARD_WIDTH = 440
     CARD_HEIGHT = 560
@@ -129,6 +130,7 @@ class ClipPopupWindow(QWidget):
         self._nav_cursor_pos = QPoint(-1, -1)
         self._hidden_ids_provider: Callable[[], Iterable[int]] = lambda: ()
         self._load_more_lbl: QLabel | None = None
+        self._app_filter_installed = False
 
         self.setObjectName("PopupRoot")
         self.setWindowFlags(
@@ -151,9 +153,19 @@ class ClipPopupWindow(QWidget):
         self._build_ui()
         self.apply_config(config)
 
+    def _set_app_event_filter(self, enabled: bool) -> None:
+        """Attach global QApplication event filter ONLY while visible — zero Python overhead when hidden."""
+        if enabled == self._app_filter_installed:
+            return
         app = QApplication.instance()
-        if app is not None:
+        if app is None:
+            return
+        if enabled:
             app.installEventFilter(self)
+            self._app_filter_installed = True
+        else:
+            app.removeEventFilter(self)
+            self._app_filter_installed = False
 
     # ------------------------------------------------------------------ public api
     @property
@@ -468,9 +480,10 @@ class ClipPopupWindow(QWidget):
             o = QAction(render_svg_icon("link", p.text_secondary, 16), tr("menu_copy_original", lang), menu)
             o.triggered.connect(lambda: self.copy_original_requested.emit(cid))
             menu.addAction(o)
-        elif row.item.kind == "text" and row.item.subtype != "url" and row.item.text_content:
-            # Free text that contains trackable links: offer a cleaned copy.
-            if clean_links_in_text(row.item.text_content)[1] > 0:
+        elif row.item.kind == "text" and row.item.subtype != "url":
+            # Free text that contains trackable links: offer a cleaned copy (early-exit bounded scan).
+            full_item = self.storage.get_item(cid) or row.item
+            if full_item.text_content and has_cleanable_links(full_item.text_content):
                 t = QAction(render_svg_icon("link", p.text_secondary, 16), tr("menu_copy_clean_text", lang), menu)
                 t.triggered.connect(lambda: self.copy_clean_text_requested.emit(cid))
                 menu.addAction(t)
@@ -555,10 +568,25 @@ class ClipPopupWindow(QWidget):
         self._fade.setEndValue(1.0)
         self._fade.start()
 
+    def showEvent(self, event) -> None:
+        self._set_app_event_filter(True)
+        super().showEvent(event)
+
     def hideEvent(self, event) -> None:
+        self._set_app_event_filter(False)
         self._set_number_hints(False)
         self.toast.hide()
         super().hideEvent(event)
+        self.popup_hidden.emit()
+
+    def closeEvent(self, event) -> None:
+        self._set_app_event_filter(False)
+        super().closeEvent(event)
+
+    def release_cached_resources(self) -> None:
+        """Drop rendered row widgets and the item list (every open rebuilds them anyway)."""
+        self._clear_list()
+        self._items.clear()
 
     def _position_on_screen(self) -> None:
         cursor_pos = QCursor.pos()
@@ -599,6 +627,7 @@ class ClipPopupWindow(QWidget):
             kind_filter=self._active_filter,
             limit=self.FETCH_LIMIT,
             exclude_ids=self._hidden_ids_provider(),
+            summary_only=True,
         )
         self._update_footer_status()
 

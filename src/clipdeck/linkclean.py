@@ -19,10 +19,13 @@ Pure Python, no Qt — safe to unit-test and to call on every clipboard change.
 
 from __future__ import annotations
 
+from bisect import bisect_right
 import re
 from dataclasses import dataclass, field
 from typing import Callable
 from urllib.parse import parse_qsl, unquote, urlsplit
+
+_MAX_URL_LEN = 8192
 
 
 @dataclass(frozen=True)
@@ -224,6 +227,8 @@ def _resolve_host(host: str) -> tuple[Platform, bool] | None:
 
 def platform_of(url: str) -> str | None:
     """Platform id for a URL (or None), e.g. 'youtube'."""
+    if not url or len(url) > _MAX_URL_LEN:
+        return None
     try:
         parts = urlsplit(url if "://" in url else f"https://{url}")
         hit = _resolve_host(_strip_host(parts.hostname or ""))
@@ -254,6 +259,8 @@ _SCHEME_RE = re.compile(r"^[a-z][a-z0-9+.-]*://", re.I)
 
 
 def _parse(raw: str):
+    if not raw or len(raw) > _MAX_URL_LEN:
+        return None
     with_scheme = raw if _SCHEME_RE.match(raw) else f"https://{raw}"
     if any(c.isspace() for c in with_scheme):
         return None
@@ -383,11 +390,13 @@ def clean_url(raw: str, _depth: int = 0) -> CleanResult | None:
 _HOST_AT_START = re.compile(r"^([a-z0-9-]+(?:\.[a-z0-9-]+)+)(?=[/?#]|$)", re.I)
 # Stop at whitespace, quotes, angle brackets and Arabic letters/punctuation glued to the link.
 _SCHEMED = re.compile(r"https?://[^\s<>\"'`؀-ۿ،؛؟]+", re.I)
+# Linear-time tokenizer (a pattern like `[^\s]*\.[^\s]+` backtracks quadratically on long dot-less blobs).
+_BARE_TOKEN_RE = re.compile(r"[^\s،؛]+")
 _TRAILING = re.compile(r"[)\]}>.,;:!?'\"،؛؟…]+$")
 
 
 def _find_links(text: str) -> list[tuple[int, str]]:
-    """(position, raw) of every link in `text`, in order of appearance."""
+    """(position, raw) of every link in `text`, in order of appearance (O(N log M))."""
     found: list[tuple[int, str]] = []
     covered: list[tuple[int, int]] = []
     for m in _SCHEMED.finditer(text):
@@ -399,17 +408,36 @@ def _find_links(text: str) -> list[tuple[int, str]]:
                 start += len(piece)
         covered.append(m.span())
 
-    for m in re.finditer(r"[^\s،؛]+", text):
-        if any(a <= m.start() < b for a, b in covered):
-            continue
+    covered_starts = [a for a, _ in covered]
+
+    for m in _BARE_TOKEN_RE.finditer(text):
+        pos = m.start()
+        if covered_starts:
+            idx = bisect_right(covered_starts, pos) - 1
+            if idx >= 0 and pos < covered[idx][1]:
+                continue
         tok = m.group(0)
+        if len(tok) > _MAX_URL_LEN or "." not in tok:
+            continue
         lead = len(tok) - len(tok.lstrip("([{<'\"`"))
         tok = tok[lead:]
         hm = _HOST_AT_START.match(tok)
         if hm and _resolve_host(_strip_host(hm.group(1))):
-            found.append((m.start() + lead, tok))
+            found.append((pos + lead, tok))
     found.sort(key=lambda t: t[0])
     return [(pos, _TRAILING.sub("", raw)) for pos, raw in found]
+
+
+def has_cleanable_links(text: str, max_scan: int = 65_536) -> bool:
+    """Fast early-exit check whether `text` contains at least one link with removable tracking."""
+    if not text:
+        return False
+    sample = text[:max_scan] if len(text) > max_scan else text
+    for _pos, raw in _find_links(sample):
+        item = clean_url(raw)
+        if item is not None and item.changed:
+            return True
+    return False
 
 
 def extract_links(text: str) -> list[CleanResult]:

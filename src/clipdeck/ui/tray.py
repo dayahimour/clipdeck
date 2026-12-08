@@ -15,8 +15,9 @@ _MENU_LABEL_CHARS = 48
 
 
 def _menu_label(text: str) -> str:
-    """One-line, length-capped label; '&' escaped so Qt doesn't treat it as a mnemonic."""
-    one_line = " ".join(text.split())
+    """One-line, length-capped, D-Bus-safe label; '&' escaped so Qt doesn't treat it as a mnemonic."""
+    sample = text[:256].replace("\x00", "")
+    one_line = " ".join(sample.split())
     if len(one_line) > _MENU_LABEL_CHARS:
         one_line = one_line[: _MENU_LABEL_CHARS - 1].rstrip() + "…"
     return one_line.replace("&", "&&")
@@ -46,7 +47,7 @@ class ClipTrayIcon(QSystemTrayIcon):
         self.storage = storage
         self.config = config
         self._paused = False
-        self._icons = {False: tray_icon(False), True: tray_icon(True)}
+        self._icons: dict[bool, object] = {False: tray_icon(False)}
         self._hidden_ids_provider = lambda: ()
 
         self._menu = QMenu()
@@ -74,7 +75,9 @@ class ClipTrayIcon(QSystemTrayIcon):
             self.config = config
         if paused is not None:
             self._paused = paused
-        self.setIcon(self._icons[self._paused])
+        if self._paused not in self._icons:
+            self._icons[self._paused] = tray_icon(self._paused)
+        self.setIcon(self._icons[self._paused])  # type: ignore[arg-type]
         lang = self.config.language
         if self._paused:
             self.setToolTip(tr("tray_tooltip_paused", lang))
@@ -109,7 +112,11 @@ class ClipTrayIcon(QSystemTrayIcon):
         header = QAction(tr("tray_recent", lang), self._menu)
         header.setEnabled(False)
         self._menu.addAction(header)
-        items = self.storage.list_items(limit=self.RECENT_COUNT, exclude_ids=self._hidden_ids_provider())
+        items = self.storage.list_items(
+            limit=self.RECENT_COUNT,
+            exclude_ids=self._hidden_ids_provider(),
+            summary_only=True,
+        )
         if not items:
             empty_act = QAction(tr("tray_empty", lang), self._menu)
             empty_act.setEnabled(False)

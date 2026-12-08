@@ -95,6 +95,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         # Preview
         "preview_title_text": "معاينة",
         "preview_title_image": "معاينة الصورة",
+        "preview_truncated_note": "عُرض أول {shown} حرف لسرعة الاستجابة — النسخ واللصق يشملان النص الكامل.",
+        "btn_show_full_text": "عرض النص كاملاً",
         "btn_copy": "نسخ",
         "btn_copy_paste": "نسخ ولصق",
         "btn_save_image": "حفظ باسم…",
@@ -271,6 +273,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         # Preview
         "preview_title_text": "Preview",
         "preview_title_image": "Image preview",
+        "preview_truncated_note": "Showing first {shown} chars for speed — Copy and Paste still use the full text.",
+        "btn_show_full_text": "Load full text",
         "btn_copy": "Copy",
         "btn_copy_paste": "Copy & paste",
         "btn_save_image": "Save as…",

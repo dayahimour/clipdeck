@@ -45,7 +45,7 @@ from clipdeck.config import normalize_shortcut
 from clipdeck.i18n import format_bytes, format_full_datetime, format_row_time, tr
 from clipdeck.linkclean import PLATFORM_NAMES, clean_url, platform_of
 from clipdeck.platform.x11_hotkey import resolve_x11_scancode_to_key
-from clipdeck.storage import ClipItem
+from clipdeck.storage import ClipItem, text_metrics
 from clipdeck.ui.theme import (
     Palette,
     choose_mono_font,
@@ -289,6 +289,8 @@ class HoverTintButton(QPushButton):
 
 def _cover_pixmap(path: Path, w: int, h: int, radius: float, dpr: float = 2.0) -> QPixmap | None:
     """Load an image scaled to *cover* (w×h) with rounded corners, cached across rebuilds."""
+    if QPixmapCache.cacheLimit() > 2048:
+        QPixmapCache.setCacheLimit(2048)
     key = f"cd-thumb:{path}:{w}x{h}:{radius}:{dpr}"
     cached = QPixmapCache.find(key)
     if cached is not None and not cached.isNull():
@@ -331,9 +333,26 @@ _KIND_LABEL = {
 
 
 def search_snippet(text: str, query: str, width_chars: int = 90) -> str:
-    """Return a one-line snippet of `text`, centred on the first match of `query`."""
-    flat = " ".join(text.split())
+    """Return a one-line snippet of `text`, centred on the first match of `query` (O(1) RAM)."""
+    clean_text = text.replace("\x00", "") if "\x00" in text else text
     q = query.strip().lower()
+    if len(clean_text) > 2048:
+        if not q:
+            return " ".join(clean_text[:512].split())
+        pos = clean_text.lower().find(q)
+        if pos < 0:
+            return " ".join(clean_text[:512].split())
+        win_start = max(0, pos - 64)
+        window = clean_text[win_start : pos + max(width_chars * 3, len(q) + 120)]
+        flat = " ".join(window.split())
+        if win_start > 0:
+            idx = flat.lower().find(q)
+            if idx > 24:
+                return "…" + flat[idx - 24 :].lstrip()
+            return "…" + flat.lstrip()
+        clean_text = window
+
+    flat = " ".join(clean_text.split())
     if not q:
         return flat
     idx = flat.lower().find(q)
@@ -395,14 +414,16 @@ class ClipRow(QWidget):
         self.setFixedHeight(self.IMAGE_HEIGHT if item.kind == "image" else self.TEXT_HEIGHT)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
 
-        self._flash_timer = QTimer(self)
-        self._flash_timer.setSingleShot(True)
-        self._flash_timer.setInterval(1400)
-        self._flash_timer.timeout.connect(self._end_flash)
+        self._flash_timer: QTimer | None = None
+        self._tooltip_ready = False
+        self.actions: QWidget | None = None
+        self.copy_btn: HoverTintButton | None = None
+        self.pin_btn: HoverTintButton | None = None
 
         root = QHBoxLayout(self)
         root.setContentsMargins(8, 0, 8, 0)
         root.setSpacing(11)
+        self._root_layout = root
 
         root.addWidget(self._build_tile(thumb_path, image_path), 0, Qt.AlignmentFlag.AlignVCenter)
 
@@ -434,7 +455,7 @@ class ClipRow(QWidget):
         col.addStretch(1)
         root.addLayout(col, 1)
 
-        # Trailing: quiet indicators (pin, number) ↔ actions on hover/selection
+        # Trailing: quiet indicators (pin, number) ↔ actions built lazily on selection
         self.indicators = QWidget()
         ind = QHBoxLayout(self.indicators)
         ind.setContentsMargins(0, 0, 0, 0)
@@ -451,11 +472,17 @@ class ClipRow(QWidget):
             ind.addWidget(self.number_cap)
         root.addWidget(self.indicators, 0, Qt.AlignmentFlag.AlignVCenter)
 
-        self.actions = QWidget()
+        self.setAccessibleName(self.primary.full_text()[:120])
+        self._refresh_accent()
+
+    def _ensure_actions(self) -> None:
+        if self.actions is not None:
+            return
+        item, p, lang = self.item, self.palette_tokens, self.lang
+        self.actions = QWidget(self)
         act = QHBoxLayout(self.actions)
         act.setContentsMargins(0, 0, 0, 0)
         act.setSpacing(1)
-        p = palette
         if item.kind == "text" and item.subtype == "url" and item.text_content:
             url_btn = HoverTintButton("external_link", p.text_muted, p.text_primary, 15)
             url_btn.setObjectName("RowActionBtn")
@@ -463,7 +490,6 @@ class ClipRow(QWidget):
             url_btn.setAccessibleName(tr("tooltip_open_url", lang))
             url_btn.clicked.connect(self._open_url)
             act.addWidget(url_btn)
-        # Explicit "copy only" — click/Enter pastes, this just puts it on the clipboard.
         self.copy_btn = HoverTintButton("copy", p.text_muted, p.text_primary, 15)
         self.copy_btn.setObjectName("RowActionBtn")
         self.copy_btn.setToolTip(tr("tooltip_copy", lang))
@@ -498,11 +524,7 @@ class ClipRow(QWidget):
         del_btn.clicked.connect(lambda: self.delete_requested.emit(self.item.id))
         act.addWidget(del_btn)
         self.actions.setVisible(False)
-        root.addWidget(self.actions, 0, Qt.AlignmentFlag.AlignVCenter)
-
-        self.setToolTip(self._tooltip_text())
-        self.setAccessibleName(self.primary.full_text()[:120])
-        self._refresh_accent()
+        self._root_layout.addWidget(self.actions, 0, Qt.AlignmentFlag.AlignVCenter)
 
     # ------------------------------------------------------------------ build
     def _build_tile(self, thumb_path: Path | None, image_path: Path | None) -> QLabel:
@@ -544,10 +566,11 @@ class ClipRow(QWidget):
         text = item.text_content or item.preview_text or ""
         if query.strip():
             return search_snippet(text, query)
-        for line in text.splitlines():
+        sample = text[:1024].replace("\x00", "")
+        for line in sample.splitlines():
             if line.strip():
                 return " ".join(line.split())
-        return " ".join(text.split())
+        return " ".join(sample.split())
 
     def _meta_text(self, now: float | None) -> str:
         item, lang = self.item, self.lang
@@ -562,12 +585,15 @@ class ClipRow(QWidget):
             parts.append(tr("meta_tracking_removed", lang))
         if item.kind == "image":
             parts.append(format_bytes(item.byte_size, lang))
-        elif item.text_content:
-            lines = item.text_content.strip().count("\n") + 1
+        elif item.text_content or item.char_count > 0:
+            if item.char_count > 0:
+                chars, lines = item.char_count, max(1, item.line_count)
+            else:
+                chars, lines = text_metrics(item.text_content or "")
             if lines > 1:
                 parts.append(tr("lines_count", lang, count=lines))
-            elif item.subtype == "text" and len(item.text_content) > 60:
-                parts.append(tr("chars_count", lang, count=len(item.text_content)))
+            elif item.subtype == "text" and chars > 60:
+                parts.append(tr("chars_count", lang, count=chars))
         parts.append(format_row_time(item.updated_at, lang, now))
         return "  ·  ".join(parts)
 
@@ -576,9 +602,11 @@ class ClipRow(QWidget):
         import html
 
         when = format_full_datetime(self.item.updated_at, self.lang)
-        if self.item.kind != "text" or not self.item.text_content:
+        raw = self.item.text_content or self.item.preview_text
+        if self.item.kind != "text" or not raw:
             return when
-        lines = [ln.rstrip() for ln in self.item.text_content.strip().splitlines()][:8]
+        sample = raw[:2048].replace("\x00", "").lstrip()
+        lines = [ln.rstrip() for ln in sample.splitlines()][:8]
         body = "\n".join(ln[:90] + ("…" if len(ln) > 90 else "") for ln in lines)
         if len(body) > 480:
             body = body[:479] + "…"
@@ -590,7 +618,7 @@ class ClipRow(QWidget):
 
     # ------------------------------------------------------------------ state
     def _refresh_accent(self) -> None:
-        if self._flash_timer.isActive():
+        if self._flash_timer is not None and self._flash_timer.isActive():
             self.meta_accent.setText(tr("copied_label", self.lang) + "  ·  ")
             self.meta_accent.show()
         elif self._active:
@@ -605,13 +633,21 @@ class ClipRow(QWidget):
             self._refresh_accent()
 
     def flash_copied(self) -> None:
+        self._ensure_actions()
+        if self._flash_timer is None:
+            self._flash_timer = QTimer(self)
+            self._flash_timer.setSingleShot(True)
+            self._flash_timer.setInterval(1400)
+            self._flash_timer.timeout.connect(self._end_flash)
         self._flash_timer.start()
-        self.copy_btn.set_icon_name("check", self.palette_tokens.accent, self.palette_tokens.accent)
+        if self.copy_btn is not None:
+            self.copy_btn.set_icon_name("check", self.palette_tokens.accent, self.palette_tokens.accent)
         self._refresh_accent()
 
     def _end_flash(self) -> None:
         p = self.palette_tokens
-        self.copy_btn.set_icon_name("copy", p.text_muted, p.text_primary)
+        if self.copy_btn is not None:
+            self.copy_btn.set_icon_name("copy", p.text_muted, p.text_primary)
         self._refresh_accent()
 
     def set_number_hint_visible(self, visible: bool) -> None:
@@ -620,7 +656,10 @@ class ClipRow(QWidget):
 
     def _update_trailing(self) -> None:
         show_actions = self._selected
-        self.actions.setVisible(show_actions)
+        if show_actions:
+            self._ensure_actions()
+        if self.actions is not None:
+            self.actions.setVisible(show_actions)
         self.indicators.setVisible(not show_actions)
 
     def set_selected(self, selected: bool) -> None:
@@ -641,6 +680,9 @@ class ClipRow(QWidget):
         self.hovered_changed.emit(self, hovered)
 
     def enterEvent(self, event) -> None:
+        if not self._tooltip_ready:
+            self._tooltip_ready = True
+            self.setToolTip(self._tooltip_text())
         self._set_hovered(True)
         super().enterEvent(event)
 
@@ -924,6 +966,11 @@ class KeySequenceRecorder(QPushButton):
         if self._recording:
             self._stop_recording(emit=False)
         super().focusOutEvent(event)
+
+    def hideEvent(self, event) -> None:
+        if self._recording:
+            self._stop_recording(emit=False)
+        super().hideEvent(event)
 
 
 # --------------------------------------------------------------------------- confirm

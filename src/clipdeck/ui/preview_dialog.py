@@ -24,6 +24,23 @@ from clipdeck.linkclean import PLATFORM_NAMES, clean_url
 from clipdeck.storage import ClipItem
 from clipdeck.ui.theme import Palette, choose_mono_font, dialog_qss, render_svg_icon
 
+_PREVIEW_CHAR_CAP = 120_000
+
+
+def _count_words_streaming(text: str) -> int:
+    """Count whitespace-delimited words in O(1) extra memory (safe on 5 MB texts)."""
+    words = 0
+    in_word = False
+    chunk_size = 65_536
+    for offset in range(0, len(text), chunk_size):
+        for ch in text[offset : offset + chunk_size]:
+            if ch.isspace():
+                in_word = False
+            elif not in_word:
+                words += 1
+                in_word = True
+    return words
+
 _KIND_LABEL = {
     "url": "kind_link",
     "code": "kind_code",
@@ -121,7 +138,7 @@ class ClipPreviewDialog(QDialog):
             txt = item.text_content
             meta_parts += [
                 tr("chars_count", lang, count=len(txt)),
-                tr("words_count", lang, count=len(txt.split())),
+                tr("words_count", lang, count=_count_words_streaming(txt)),
                 tr("lines_count", lang, count=txt.count("\n") + 1),
             ]
         meta = QLabel("  ·  ".join(meta_parts))
@@ -135,17 +152,44 @@ class ClipPreviewDialog(QDialog):
             pix = QPixmap(str(image_path)) if image_path and image_path.exists() else QPixmap()
             root.addWidget(_ImageStage(pix), 1)
         else:
+            full_text = item.text_content or ""
             editor = QPlainTextEdit()
             editor.setReadOnly(True)
-            editor.setPlainText(item.text_content or "")
+            truncated = len(full_text) > _PREVIEW_CHAR_CAP
+            editor.setPlainText(full_text[:_PREVIEW_CHAR_CAP] if truncated else full_text)
             editor.setTextInteractionFlags(
                 Qt.TextInteractionFlag.TextSelectableByMouse | Qt.TextInteractionFlag.TextSelectableByKeyboard
             )
             if item.subtype in ("code", "url", "color", "email"):
                 editor.setFont(choose_mono_font(10))
                 editor.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
-                editor.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap if item.subtype == "code" else QPlainTextEdit.LineWrapMode.WidgetWidth)
+                editor.setLineWrapMode(
+                    QPlainTextEdit.LineWrapMode.NoWrap
+                    if (item.subtype == "code" or truncated)
+                    else QPlainTextEdit.LineWrapMode.WidgetWidth
+                )
+            elif truncated:
+                editor.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
             root.addWidget(editor, 1)
+            if truncated:
+                bar = QWidget()
+                blay = QHBoxLayout(bar)
+                blay.setContentsMargins(2, 0, 2, 0)
+                blay.setSpacing(10)
+                note = QLabel(tr("preview_truncated_note", lang, shown=f"{_PREVIEW_CHAR_CAP:,}"))
+                note.setObjectName("RowHint")
+                note.setWordWrap(True)
+                blay.addWidget(note, 1)
+                load_btn = QPushButton(tr("btn_show_full_text", lang))
+                load_btn.setObjectName("GhostBtn")
+
+                def _load_full() -> None:
+                    editor.setPlainText(full_text)
+                    bar.hide()
+
+                load_btn.clicked.connect(_load_full)
+                blay.addWidget(load_btn)
+                root.addWidget(bar)
 
         # Actions
         btns = QHBoxLayout()

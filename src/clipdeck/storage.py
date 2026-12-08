@@ -10,9 +10,9 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable
+from typing import Callable, Iterable
 
-from clipdeck.paths import database_path, images_dir, thumbnails_dir
+from clipdeck.paths import database_path, enforce_private_file, images_dir, thumbnails_dir
 
 _HEX_COLOR_RE = re.compile(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")
 _URL_RE = re.compile(r"^(?:https?://|ftp://)\S+$", re.IGNORECASE)
@@ -36,38 +36,131 @@ _CODE_HINTS = (
     "fn ",
 )
 
+_CLASSIFY_SAMPLE_CHARS = 16_384
+_SUMMARY_TEXT_CHARS = 1024
+# Links keep their full text (bounded by the link cleaner's 8 KB cap) so opening or
+# copying a long URL from a summary row never uses a truncated address.
+_SUMMARY_URL_CHARS = 8192
+_SUMMARY_TEXT_SQL = (
+    f"CASE WHEN subtype = 'url' THEN SUBSTR(text_content, 1, {_SUMMARY_URL_CHARS}) "
+    f"ELSE SUBSTR(text_content, 1, {_SUMMARY_TEXT_CHARS}) END"
+)
+
+
+def _trimmed_bounds(text: str) -> tuple[int, int]:
+    """Return (start, end) indices excluding leading/trailing whitespace without copying `text`."""
+    n = len(text)
+    lo = 0
+    while lo < n:
+        chunk = text[lo : min(n, lo + 4096)]
+        if chunk.isspace():
+            lo += len(chunk)
+            continue
+        lo += len(chunk) - len(chunk.lstrip())
+        break
+    if lo >= n:
+        return n, n
+    hi = n
+    while hi > lo:
+        start = max(lo, hi - 4096)
+        chunk = text[start:hi]
+        if chunk.isspace():
+            hi = start
+            continue
+        hi = start + len(chunk.rstrip())
+        break
+    return lo, hi
+
+
+def text_metrics(text: str) -> tuple[int, int]:
+    """Return (char_count, trimmed_line_count) in O(1) extra memory."""
+    if not text:
+        return 0, 0
+    lo, hi = _trimmed_bounds(text)
+    if lo >= hi:
+        return len(text), 1
+    # Count both LF and standalone CR line breaks cleanly
+    lf = text.count("\n", lo, hi)
+    if lf:
+        return len(text), lf + 1
+    return len(text), text.count("\r", lo, hi) + 1
+
 
 def classify_text(text: str) -> str:
-    """Classify plain text into a helpful UI subtype."""
-    stripped = text.strip()
-    if not stripped:
+    """Classify plain text into a helpful UI subtype without copying multi-MB payloads."""
+    if not text or text.isspace():
         return "text"
-    if "\n" not in stripped:
-        if _HEX_COLOR_RE.match(stripped):
-            return "color"
-        if _URL_RE.match(stripped):
-            return "url"
-        if _EMAIL_RE.match(stripped):
-            return "email"
-    if any(hint in stripped for hint in _CODE_HINTS):
+    if len(text) <= _CLASSIFY_SAMPLE_CHARS:
+        stripped = text.strip()
+        if not stripped:
+            return "text"
+        if "\n" not in stripped and "\r" not in stripped:
+            if len(stripped) <= 9 and _HEX_COLOR_RE.match(stripped):
+                return "color"
+            if len(stripped) <= 8192 and _URL_RE.match(stripped):
+                return "url"
+            if len(stripped) <= 320 and "@" in stripped and _EMAIL_RE.match(stripped):
+                return "email"
+        if any(hint in stripped for hint in _CODE_HINTS):
+            return "code"
+        if ("\n" in stripped) and ("{" in stripped and "}" in stripped):
+            return "code"
+        return "text"
+
+    # Large payload (> 16 KB): cannot be hex color, email, or cleanable single URL.
+    lo, hi = _trimmed_bounds(text)
+    head = text[lo : min(hi, lo + _CLASSIFY_SAMPLE_CHARS)]
+    if any(hint in head for hint in _CODE_HINTS):
         return "code"
-    if ("\n" in stripped) and ("{" in stripped and "}" in stripped):
+    if ("\n" in head or "\n" in text) and ("{" in text and "}" in text):
         return "code"
     return "text"
 
 
 def make_text_preview(text: str, max_chars: int = 320, max_lines: int = 4) -> str:
-    """Create a crisp preview snippet without leading empty lines."""
-    lines = [line.rstrip() for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n")]
+    """Create a crisp preview snippet without allocating full line arrays on huge texts."""
+    if not text:
+        return ""
+    lo, hi = _trimmed_bounds(text)
+    if lo >= hi:
+        return text[:max_chars]
+
+    # Sample a bounded window from the first non-whitespace character; only fall back
+    # to scanning further if `max_lines` non-empty lines span more than 8 KB.
+    window_end = min(hi, lo + max(4096, max_chars * 16))
+    sample = text[lo:window_end]
+    has_trailing_content = window_end < hi
+
+    lines = [line.rstrip() for line in sample.replace("\r\n", "\n").replace("\r", "\n").split("\n")]
     non_empty = [ln for ln in lines if ln.strip()]
     if not non_empty:
-        return text[:max_chars]
+        return text[lo : lo + max_chars]
     joined = "\n".join(non_empty[:max_lines])
     if len(joined) > max_chars:
         return joined[: max_chars - 1].rstrip() + "…"
-    if len(non_empty) > max_lines:
+    if len(non_empty) > max_lines or has_trailing_content:
         return joined + "…"
     return joined
+
+
+def _write_private_bytes(path: Path, payload: bytes) -> None:
+    """Write bytes to `path` with strict 0600 permissions, refusing symlinks."""
+    if path.is_symlink():
+        raise PermissionError(f"Refusing symlinked target: {path}")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    fd = os.open(str(path), flags, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(payload)
+    except Exception:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    enforce_private_file(path)
 
 
 @dataclass
@@ -93,6 +186,8 @@ class ClipItem:
     #: the link exactly as copied, when ClipDeck stored a cleaned version
     original_text: str | None = None
     trackers_removed: int = 0
+    char_count: int = 0
+    line_count: int = 0
 
 
 @dataclass
@@ -108,7 +203,7 @@ class StorageStats:
 
 
 class ClipStorage:
-    """Thread-safe SQLite repository with SHA-256 deduplication & image cleanup."""
+    """Thread-safe SQLite repository with SHA-256 deduplication, bounded RAM & secure deletion."""
 
     def __init__(
         self,
@@ -119,19 +214,35 @@ class ClipStorage:
         self.db_path = db_path or database_path()
         self.img_dir = img_dir or images_dir()
         self.thumb_dir = thumb_dir or thumbnails_dir()
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self.img_dir.mkdir(parents=True, exist_ok=True)
-        self.thumb_dir.mkdir(parents=True, exist_ok=True)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.img_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.thumb_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
 
         self._lock = threading.RLock()
-        self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
+        old_umask = os.umask(0o077)
+        try:
+            self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
+        finally:
+            os.umask(old_umask)
         self._conn.row_factory = sqlite3.Row
         self._init_schema()
+        self._enforce_db_permissions()
+
+    def _enforce_db_permissions(self) -> None:
+        for suffix in ("", "-wal", "-shm"):
+            p = Path(f"{self.db_path}{suffix}")
+            if p.exists():
+                enforce_private_file(p)
 
     def _init_schema(self) -> None:
         with self._lock:
             self._conn.execute("PRAGMA journal_mode=WAL;")
             self._conn.execute("PRAGMA synchronous=NORMAL;")
+            # Security & low-memory pragmas: zero deleted secrets on disk, cap page cache to 512 KB.
+            self._conn.execute("PRAGMA secure_delete=ON;")
+            self._conn.execute("PRAGMA cache_size=-512;")
+            self._conn.execute("PRAGMA temp_store=FILE;")
+            self._conn.execute("PRAGMA mmap_size=0;")
             self._conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS clips (
@@ -173,14 +284,45 @@ class ClipStorage:
                 self._conn.execute("ALTER TABLE clips ADD COLUMN original_text TEXT")
             if "trackers_removed" not in cols:
                 self._conn.execute("ALTER TABLE clips ADD COLUMN trackers_removed INTEGER NOT NULL DEFAULT 0")
+            added_metrics = False
+            if "char_count" not in cols:
+                self._conn.execute("ALTER TABLE clips ADD COLUMN char_count INTEGER NOT NULL DEFAULT 0")
+                added_metrics = True
+            if "line_count" not in cols:
+                self._conn.execute("ALTER TABLE clips ADD COLUMN line_count INTEGER NOT NULL DEFAULT 0")
+                added_metrics = True
+            if added_metrics:
+                self._conn.execute(
+                    """
+                    UPDATE clips
+                    SET char_count = LENGTH(text_content),
+                        line_count = LENGTH(TRIM(text_content, char(32, 9, 10, 13)))
+                            - LENGTH(REPLACE(TRIM(text_content, char(32, 9, 10, 13)), char(10), '')) + 1
+                    WHERE kind = 'text' AND text_content IS NOT NULL AND char_count = 0
+                    """
+                )
             self._conn.commit()
+            self._conn.execute("PRAGMA shrink_memory;")
+
+    def shrink_memory(self) -> None:
+        """Release unused SQLite page-cache memory back to the OS allocator."""
+        with self._lock:
+            try:
+                self._conn.execute("PRAGMA shrink_memory;")
+            except sqlite3.Error:
+                pass
 
     def close(self) -> None:
         with self._lock:
+            try:
+                self._conn.execute("PRAGMA shrink_memory;")
+            except sqlite3.Error:
+                pass
             self._conn.close()
 
     @staticmethod
     def _row_to_item(row: sqlite3.Row) -> ClipItem:
+        keys = row.keys()
         return ClipItem(
             id=int(row["id"]),
             kind=str(row["kind"]),
@@ -200,6 +342,8 @@ class ClipStorage:
             copy_count=int(row["copy_count"]),
             original_text=row["original_text"],
             trackers_removed=int(row["trackers_removed"] or 0),
+            char_count=int(row["char_count"] or 0) if "char_count" in keys else 0,
+            line_count=int(row["line_count"] or 0) if "line_count" in keys else 0,
         )
 
     @staticmethod
@@ -208,9 +352,12 @@ class ClipStorage:
         if not name:
             return None
         base = Path(name).name
-        if not base or base in (".", "..") or base != name:
+        if not base or base in (".", "..") or base != name or "/" in name or "\\" in name:
             return None
-        return folder / base
+        target = folder / base
+        if target.is_symlink():
+            return None
+        return target
 
     def resolve_image_path(self, item: ClipItem) -> Path | None:
         return self._safe_child(self.img_dir, item.image_path)
@@ -241,13 +388,22 @@ class ClipStorage:
         clean form (so the same video shared twice with different share IDs is one
         entry), and the original stays available for "copy original".
         """
-        if not text or not text.strip():
+        if not text or text.isspace():
             return None
+        # Strip embedded NUL bytes that break C/X11/D-Bus string APIs while keeping valid Unicode intact.
+        if "\x00" in text:
+            text = text.replace("\x00", "")
+            if not text or text.isspace():
+                return None
+
         ts = now if now is not None else time.time()
         encoded = text.encode("utf-8", errors="replace")
+        byte_len = len(encoded)
         content_hash = hashlib.sha256(b"text:" + encoded).hexdigest()
+        del encoded  # release multi-MB UTF-8 buffer immediately
         subtype = classify_text(text)
         preview = make_text_preview(text)
+        chars, lines = text_metrics(text)
 
         with self._lock:
             existing = self._conn.execute(
@@ -261,18 +417,19 @@ class ClipStorage:
                     self._conn.execute(
                         """
                         UPDATE clips
-                        SET updated_at = ?, copy_count = copy_count + 1, original_text = ?, trackers_removed = ?
+                        SET updated_at = ?, copy_count = copy_count + 1, original_text = ?, trackers_removed = ?,
+                            char_count = ?, line_count = ?
                         WHERE id = ?
                         """,
-                        (ts, original_text, int(trackers_removed), clip_id),
+                        (ts, original_text, int(trackers_removed), chars, lines, clip_id),
                     )
                 else:
                     self._conn.execute(
-                        "UPDATE clips SET updated_at = ?, copy_count = copy_count + 1 WHERE id = ?",
-                        (ts, clip_id),
+                        "UPDATE clips SET updated_at = ?, copy_count = copy_count + 1, char_count = ?, line_count = ? WHERE id = ?",
+                        (ts, chars, lines, clip_id),
                     )
                 self._conn.commit()
-                return self.get_item(clip_id)
+                return self.get_summary_item(clip_id) if byte_len > 65_536 else self.get_item(clip_id)
 
             cur = self._conn.execute(
                 """
@@ -280,14 +437,30 @@ class ClipStorage:
                     kind, subtype, content_hash, text_content, preview_text,
                     image_path, thumb_path, image_width, image_height,
                     byte_size, created_at, updated_at, pinned, pinned_at, copy_count,
-                    original_text, trackers_removed
-                ) VALUES (?, ?, ?, ?, ?, NULL, NULL, 0, 0, ?, ?, ?, 0, NULL, 1, ?, ?)
+                    original_text, trackers_removed, char_count, line_count
+                ) VALUES (?, ?, ?, ?, ?, NULL, NULL, 0, 0, ?, ?, ?, 0, NULL, 1, ?, ?, ?, ?)
                 """,
-                ("text", subtype, content_hash, text, preview, len(encoded), ts, ts, original_text, int(trackers_removed)),
+                (
+                    "text",
+                    subtype,
+                    content_hash,
+                    text,
+                    preview,
+                    byte_len,
+                    ts,
+                    ts,
+                    original_text,
+                    int(trackers_removed),
+                    chars,
+                    lines,
+                ),
             )
             self._conn.commit()
             clip_id = int(cur.lastrowid)
             self.prune(max_items)
+            if byte_len > 65_536:
+                self._conn.execute("PRAGMA shrink_memory;")
+                return self.get_summary_item(clip_id)
             return self.get_item(clip_id)
 
     def add_image(
@@ -295,15 +468,17 @@ class ClipStorage:
         png_bytes: bytes,
         width: int,
         height: int,
-        thumb_bytes: bytes | None = None,
+        thumb_bytes: bytes | Callable[[], bytes] | None = None,
         max_items: int = 250,
         now: float | None = None,
     ) -> ClipItem | None:
-        """Insert or bump an image clipboard entry (stored as PNG on disk)."""
+        """Insert or bump an image clipboard entry (stored as 0600 PNG on disk)."""
         if not png_bytes or width <= 0 or height <= 0:
             return None
         ts = now if now is not None else time.time()
         content_hash = hashlib.sha256(b"image:" + png_bytes).hexdigest()
+        default_img_name = f"{content_hash[:24]}.png"
+        default_thumb_name = f"{content_hash[:24]}_thumb.png"
 
         with self._lock:
             existing = self._conn.execute(
@@ -312,32 +487,35 @@ class ClipStorage:
             ).fetchone()
             if existing:
                 clip_id = int(existing["id"])
-                # Ensure backing files still exist
-                img_name = existing["image_path"] or f"{content_hash[:24]}.png"
-                img_file = self.img_dir / img_name
+                img_file = self._safe_child(self.img_dir, existing["image_path"]) or (self.img_dir / default_img_name)
                 if not img_file.exists():
-                    img_file.write_bytes(png_bytes)
-                if thumb_bytes and existing["thumb_path"]:
-                    t_file = self.thumb_dir / existing["thumb_path"]
+                    _write_private_bytes(img_file, png_bytes)
+                if thumb_bytes is not None:
+                    t_file = self._safe_child(self.thumb_dir, existing["thumb_path"]) or (
+                        self.thumb_dir / default_thumb_name
+                    )
                     if not t_file.exists():
-                        t_file.write_bytes(thumb_bytes)
+                        raw_thumb = thumb_bytes() if callable(thumb_bytes) else thumb_bytes
+                        if raw_thumb:
+                            _write_private_bytes(t_file, raw_thumb)
 
                 self._conn.execute(
                     """
                     UPDATE clips
-                    SET updated_at = ?, copy_count = copy_count + 1
+                    SET updated_at = ?, copy_count = copy_count + 1, image_path = ?
                     WHERE id = ?
                     """,
-                    (ts, clip_id),
+                    (ts, img_file.name, clip_id),
                 )
                 self._conn.commit()
                 return self.get_item(clip_id)
 
-            img_name = f"{content_hash[:24]}.png"
-            thumb_name = f"{content_hash[:24]}_thumb.png" if thumb_bytes else None
-            (self.img_dir / img_name).write_bytes(png_bytes)
-            if thumb_bytes and thumb_name:
-                (self.thumb_dir / thumb_name).write_bytes(thumb_bytes)
+            raw_thumb = thumb_bytes() if callable(thumb_bytes) else thumb_bytes
+            img_name = default_img_name
+            thumb_name = default_thumb_name if raw_thumb else None
+            _write_private_bytes(self.img_dir / img_name, png_bytes)
+            if raw_thumb and thumb_name:
+                _write_private_bytes(self.thumb_dir / thumb_name, raw_thumb)
 
             preview = f"{width}×{height} PNG"
             cur = self._conn.execute(
@@ -367,6 +545,22 @@ class ClipStorage:
             self.prune(max_items)
             return self.get_item(clip_id)
 
+    def get_summary_item(self, clip_id: int) -> ClipItem | None:
+        with self._lock:
+            row = self._conn.execute(
+                f"""
+                SELECT id, kind, subtype, content_hash,
+                       {_SUMMARY_TEXT_SQL} AS text_content,
+                       preview_text, image_path, thumb_path, image_width, image_height,
+                       byte_size, created_at, updated_at, pinned, pinned_at, copy_count,
+                       SUBSTR(original_text, 1, 256) AS original_text,
+                       trackers_removed, char_count, line_count
+                FROM clips WHERE id = ?
+                """,
+                (clip_id,),
+            ).fetchone()
+            return self._row_to_item(row) if row else None
+
     def get_item(self, clip_id: int) -> ClipItem | None:
         with self._lock:
             row = self._conn.execute("SELECT * FROM clips WHERE id = ?", (clip_id,)).fetchone()
@@ -380,15 +574,22 @@ class ClipStorage:
         limit: int = 300,
         offset: int = 0,
         exclude_ids: Iterable[int] = (),
+        summary_only: bool = False,
     ) -> list[ClipItem]:
-        """List clipboard entries with pinned items always anchored at top."""
+        """List clipboard entries with pinned items always anchored at top.
+
+        When `summary_only=True` (used by UI lists & tray menus), multi-megabyte
+        `text_content` columns are truncated in SQLite so RAM stays tiny regardless
+        of how large stored texts are.
+        """
         clauses: list[str] = []
-        params: list[object] = []
+        where_params: list[object] = []
+        select_params: list[object] = []
 
         excluded = [int(i) for i in exclude_ids]
         if excluded:
             clauses.append(f"id NOT IN ({','.join('?' * len(excluded))})")
-            params.extend(excluded)
+            where_params.extend(excluded)
 
         if kind_filter == "pinned":
             clauses.append("pinned = 1")
@@ -405,16 +606,35 @@ class ClipStorage:
             clauses.append(
                 "(text_content LIKE ? ESCAPE '\\' OR preview_text LIKE ? ESCAPE '\\' OR subtype = ?)"
             )
-            params.extend([like, like, query.lower()])
+            where_params.extend([like, like, query.lower()])
+
+        if summary_only:
+            if query:
+                text_expr = (
+                    f"CASE WHEN text_content IS NULL THEN NULL "
+                    f"WHEN LENGTH(text_content) <= {_SUMMARY_TEXT_CHARS} OR subtype = 'url' THEN {_SUMMARY_TEXT_SQL} "
+                    f"ELSE SUBSTR(text_content, MAX(1, INSTR(LOWER(text_content), LOWER(?)) - 80), 400) END AS text_content"
+                )
+                select_params.append(query)
+            else:
+                text_expr = f"{_SUMMARY_TEXT_SQL} AS text_content"
+            cols_sql = (
+                f"id, kind, subtype, content_hash, {text_expr}, preview_text, "
+                f"image_path, thumb_path, image_width, image_height, byte_size, "
+                f"created_at, updated_at, pinned, pinned_at, copy_count, "
+                f"SUBSTR(original_text, 1, 256) AS original_text, trackers_removed, char_count, line_count"
+            )
+        else:
+            cols_sql = "*"
 
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         sql = f"""
-            SELECT * FROM clips
+            SELECT {cols_sql} FROM clips
             {where}
             ORDER BY pinned DESC, COALESCE(pinned_at, 0) DESC, updated_at DESC, id DESC
             LIMIT ? OFFSET ?
         """
-        params.extend([int(limit), max(0, int(offset))])
+        params = [*select_params, *where_params, int(limit), max(0, int(offset))]
 
         with self._lock:
             rows = self._conn.execute(sql, params).fetchall()
@@ -433,7 +653,7 @@ class ClipStorage:
                 (new_pinned, pinned_at, clip_id),
             )
             self._conn.commit()
-            return self.get_item(clip_id)
+            return self.get_summary_item(clip_id)
 
     def touch_item(self, clip_id: int, now: float | None = None, *, reorder: bool = False) -> ClipItem | None:
         """Increment usage count when re-copied from ClipDeck.
@@ -454,7 +674,7 @@ class ClipStorage:
                     (clip_id,),
                 )
             self._conn.commit()
-            return self.get_item(clip_id)
+            return self.get_summary_item(clip_id)
 
     def _remove_files(self, rows: Iterable[sqlite3.Row]) -> None:
         for row in rows:
@@ -478,6 +698,7 @@ class ClipStorage:
             self._conn.execute("DELETE FROM clips WHERE id = ?", (clip_id,))
             self._conn.commit()
             self._remove_files(rows)
+            self._conn.execute("PRAGMA shrink_memory;")
             return True
 
     def clear_unpinned(self) -> int:
@@ -488,6 +709,11 @@ class ClipStorage:
             cur = self._conn.execute("DELETE FROM clips WHERE pinned = 0")
             self._conn.commit()
             self._remove_files(rows)
+            try:
+                self._conn.execute("PRAGMA wal_checkpoint(PASSIVE);")
+                self._conn.execute("PRAGMA shrink_memory;")
+            except sqlite3.Error:
+                pass
             return cur.rowcount
 
     def clear_all(self) -> int:
@@ -497,6 +723,12 @@ class ClipStorage:
             self._conn.execute("DELETE FROM meta")
             self._conn.commit()
             self._remove_files(rows)
+            try:
+                self._conn.execute("VACUUM;")
+                self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+                self._conn.execute("PRAGMA shrink_memory;")
+            except sqlite3.Error:
+                pass
             return cur.rowcount
 
     def prune(self, max_unpinned: int) -> int:
@@ -518,6 +750,10 @@ class ClipStorage:
             self._conn.executemany("DELETE FROM clips WHERE id = ?", ids)
             self._conn.commit()
             self._remove_files(rows)
+            try:
+                self._conn.execute("PRAGMA shrink_memory;")
+            except sqlite3.Error:
+                pass
             return len(rows)
 
     def get_stats(self) -> StorageStats:
@@ -534,14 +770,14 @@ class ClipStorage:
             ).fetchone()
 
         disk = 0
-        for p in (self.db_path, self.db_path.with_suffix(".db-wal"), self.db_path.with_suffix(".db-shm")):
+        for p in (self.db_path, Path(f"{self.db_path}-wal"), Path(f"{self.db_path}-shm")):
             if p.exists():
                 disk += p.stat().st_size
         for folder in (self.img_dir, self.thumb_dir):
             if folder.exists():
                 for entry in os.scandir(folder):
-                    if entry.is_file():
-                        disk += entry.stat().st_size
+                    if entry.is_file(follow_symlinks=False):
+                        disk += entry.stat(follow_symlinks=False).st_size
 
         with self._lock:
             meta = self._conn.execute("SELECT value FROM meta WHERE key = 'trackers_removed'").fetchone()
