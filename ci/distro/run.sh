@@ -111,7 +111,9 @@ while [ "$round" -le 4 ]; do
   as_user "bash ~/clipdeck-src/install.sh --no-autostart" > "$OUT/install-round$round.log" 2>&1
   code=$?
   set -e
-  cat "$OUT/install-round$round.log" >> "$LOG"
+  echo "---- install.sh output (exit $code) ----"
+  cat "$OUT/install-round$round.log" | tee -a "$LOG"
+  echo "----"
   # Every "sudo <package manager> …" line the installer printed for the user.
   grep -oE 'sudo (apt|dnf|zypper|pacman|apk|xbps-install) [^—]*' "$OUT/install-round$round.log" \
     | sed 's/[[:space:]]*$//' | sort -u > "$OUT/.hints" || true
@@ -144,6 +146,9 @@ as_user "Xvfb :99 -screen 0 1280x800x24 -nolisten tcp >/dev/null 2>&1 &
   for i in \$(seq 1 50); do [ -e /tmp/.X11-unix/X99 ] && break; sleep 0.1; done
   DR=''; command -v dbus-run-session >/dev/null 2>&1 && DR='dbus-run-session --'
   \$DR ~/.local/share/clipdeck/venv/bin/python ~/clipdeck-src/ci/distro/smoke.py" 2>&1 | tee -a "$LOG"
-grep -q '^FAIL' "$OUT/result.txt" 2>/dev/null && exit 1
-[ -f "$OUT/result.txt" ] || exit 1
+if ! [ -f "$OUT/result.txt" ] || grep -q '^FAIL' "$OUT/result.txt"; then
+  echo "---- ClipDeck log (last 60 lines) ----"
+  tail -n 60 "$OUT/clipdeck.log" 2>/dev/null || true
+  exit 1
+fi
 say "All smoke checks passed"
