@@ -2,6 +2,25 @@
 
 All notable changes to **ClipDeck** will be documented in this file.
 
+## [Unreleased]
+
+### Lighter
+- Measured on X11 · XFCE against 1.2.0, both freshly started with `--background`: private memory at idle 66.7 → 57.7 MB, with the window open 74.5 → 62.6 MB; threads 12 → 3; 0 CPU ticks and ~1 wake-up per 30 s at idle.
+- No helper threads: X11 global shortcuts and the Wayland `wl-paste --watch` bridge run on the main event loop (socket notifiers).
+- The GTK 3 platform theme (and its four GLib threads) is no longer loaded; dark/light is read from the desktop's own settings files. `QtNetwork` is gone: single-instance IPC is a plain Unix socket, and `clipdeck --toggle/--status` no longer imports Qt at all.
+- The window is built once, off the startup path, and kept, so `Super+V` stays instant; after 15 s hidden its rows are dropped and freed memory is returned to the system.
+- glibc is told to return freed memory instead of hoarding it; SQLite uses a small page cache.
+
+### Huge text and images
+- The list and tray load short summaries only, so a multi-megabyte clip costs almost nothing until you open it (a 900,000-character copy adds ~1.4 MB).
+- The preview shows the first 120,000 characters with **Load full text**; copy and paste always use the whole clip.
+- Copies larger than the text limit are rejected before being decoded; link scanning is linear-time; image decompression bombs (> 36 MP) are refused.
+
+### Security
+- Deleted clips are overwritten on disk (`secure_delete`); "Clear all" also vacuums the database.
+- Database and image files are created `0600`; symlinked data paths are refused; the IPC socket checks the peer's user id and never takes over a live socket.
+- More password-manager hints are honoured; NUL bytes are stripped (they broke the panel menu over D-Bus); an X11 error can no longer terminate the app.
+
 ## [1.2.0] - 2026-12-07
 
 ### Link cleaning (new)
