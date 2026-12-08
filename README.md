@@ -3,7 +3,6 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/dayahimour/clipdeck/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/dayahimour/clipdeck/actions/workflows/ci.yml/badge.svg"></a>
   <a href="https://github.com/dayahimour/clipdeck/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/dayahimour/clipdeck?color=F0764F&label=release"></a>
   <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-2B2A27"></a>
   <img alt="Python 3.10+" src="https://img.shields.io/badge/python-3.10%2B-2B2A27">
