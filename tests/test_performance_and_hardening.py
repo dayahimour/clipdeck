@@ -392,3 +392,25 @@ def test_metrics_migration_matches_text_metrics(tmp_path: Path):
             assert (item.char_count, item.line_count) == text_metrics(item.text_content), item.text_content
     finally:
         st.close()
+
+
+def test_ipc_quit_command_stopping_the_server_mid_loop(tmp_path: Path):
+    """`clipdeck --quit` stops the server from inside its accept loop; that must not raise."""
+    import socket
+
+    _app()
+    sock_path = str(tmp_path / "quit.sock")
+    srv = SingleInstanceServer(server_name=sock_path)
+    srv.command_received.connect(lambda cmd: srv.stop() if cmd == "quit" else None)
+    assert srv.start() is True
+    client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        client.connect(sock_path)
+        client.sendall(b"quit\n")
+        srv._on_ready()  # handles "quit", which stops the server mid-loop
+        client.settimeout(1.0)
+        assert client.recv(64) == b"ok\n"
+    finally:
+        client.close()
+        srv.stop()
+    assert not Path(sock_path).exists()

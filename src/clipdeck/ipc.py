@@ -186,9 +186,9 @@ def _build_server_class():
                 pass
 
         def _on_ready(self, *_args) -> None:
-            if self._sock is None:
-                return
-            while True:
+            # Re-checked every iteration: handling "quit" stops the server (and clears
+            # the socket) from inside this loop.
+            while self._sock is not None:
                 try:
                     conn, _ = self._sock.accept()
                 except (BlockingIOError, OSError):
