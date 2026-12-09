@@ -114,5 +114,5 @@ A single PyQt6 process has a floor of roughly 15–18 MB private memory (Qt libs
 
 ## Knock-on: the launch video
 
-The ad (`promo/`) and README say **"~30 MB RAM"**. Once the new numbers are measured and shipped, update
-`promo/video/src/scenes/Proof.tsx` and README with the *measured* figure, then rebuild (`promo/build.sh`).
+Done: README states the measured figure (about 60 MB private memory), and the ad no longer quotes RAM —
+its Proof scene shows **3 threads at rest**, 0 % idle CPU and 0 network requests, all measured above.
