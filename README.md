@@ -4,6 +4,7 @@
 
 <p align="center">
   <a href="https://github.com/dayahimour/clipdeck/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/dayahimour/clipdeck/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="https://github.com/dayahimour/clipdeck/actions/workflows/distros.yml"><img alt="Linux distros" src="https://github.com/dayahimour/clipdeck/actions/workflows/distros.yml/badge.svg"></a>
   <a href="https://github.com/dayahimour/clipdeck/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/dayahimour/clipdeck?color=F0764F&label=release"></a>
   <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-2B2A27"></a>
   <img alt="Python 3.10+" src="https://img.shields.io/badge/python-3.10%2B-2B2A27">
@@ -46,7 +47,7 @@ Then press <kbd>Super</kbd>+<kbd>V</kbd>. ClipDeck starts automatically with eve
 2. Creates an isolated environment in `~/.local/share/clipdeck` (reusing your distro's PyQt6 when it is good enough).
 3. Installs the `clipdeck` command to `~/.local/bin`, the app icon and the launcher entry.
 4. Enables start-on-login (systemd user service, or XDG autostart).
-5. Warns about optional pieces: `libxcb-cursor`, `libXtst` (auto-paste), `wl-clipboard` (Wayland), the AppIndicator extension (GNOME).
+5. Asks the system which libraries Qt is missing and prints one command to install them; warns about optional pieces: `libXtst` (auto-paste), `wl-clipboard` (Wayland), the AppIndicator extension (GNOME).
 
 Nothing is written outside your home directory.
 </details>
@@ -64,17 +65,22 @@ cd clipdeck
 </details>
 
 <details>
-<summary><b>Prerequisites by distro</b> (optional — the installer can fetch PyQt6 itself)</summary>
+<summary><b>Tested on every Linux distribution family</b></summary>
 
 <br>
 
-| Distro | Command |
-| --- | --- |
-| Ubuntu · Debian · Mint · Pop!_OS | `sudo apt install python3-venv python3-pyqt6 python3-pyqt6.qtsvg` |
-| Fedora | `sudo dnf install python3-pyqt6` |
-| Arch · Manjaro · EndeavourOS | `sudo pacman -S python-pyqt6 qt6-svg` |
-| openSUSE | `sudo zypper install python3-PyQt6` |
-| Wayland (optional) | `wl-clipboard` for background capture · `wtype` for auto-paste on wlroots |
+On every change and every week, a fresh container of each distribution below installs ClipDeck as a normal user with the one-line installer, does only what the installer tells it to, and then uses the app: copy text (Arabic included), a tracking link and an image, open and close the window with <kbd>Super</kbd>+<kbd>V</kbd>, check idle CPU, quit. [Latest results](https://github.com/dayahimour/clipdeck/actions/workflows/distros.yml).
+
+| Family | Tested | Same base (covered) |
+| --- | --- | --- |
+| Debian / Ubuntu | Ubuntu 22.04 · 24.04 · newest, Debian 12 · 13, Linux Mint 22, **Kali** (user and root) | Pop!_OS, Zorin, elementary, MX, Parrot… |
+| Fedora / RHEL | Fedora, AlmaLinux 9 | Rocky, CentOS Stream, Nobara… |
+| Arch | Arch Linux, Manjaro | EndeavourOS, Garuda, CachyOS… |
+| openSUSE | Tumbleweed, Leap 15.6 | |
+| Alpine (musl) | Alpine — uses Alpine's own PyQt6 (`py3-qt6`) | |
+| Void | Void Linux | |
+
+If something is missing (Python's `venv`, a newer Python, a Qt library), the installer prints the exact command for your distribution — and that command is part of what is tested. RHEL 10 and its clones have no X11 session at all: there install and start-up are tested, and the clipboard follows the GNOME-on-Wayland column of [Desktop support](#desktop-support). Other distributions (Gentoo, NixOS, Slackware…) aren't in the automatic tests yet.
 </details>
 
 **Update** — run the install command again. **Uninstall** — see [below](#uninstall).

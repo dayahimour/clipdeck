@@ -4,6 +4,11 @@ All notable changes to **ClipDeck** will be documented in this file.
 
 ## [Unreleased]
 
+### Every Linux distribution, tested
+- New CI matrix (`.github/workflows/distros.yml`): on every change and weekly, a fresh container of Ubuntu 22.04/24.04/newest, Debian 12/13, Linux Mint 22, Kali (as a user and as root), Fedora, AlmaLinux 9/10, Arch, Manjaro, openSUSE Tumbleweed/Leap, Alpine and Void installs ClipDeck as a user, follows only the installer's own instructions, and drives the installed app on a virtual X11 display (copy text/links/images, Super+V, idle CPU, clean quit).
+- Installer: picks the newest Python 3.10+ when `python3` is old (openSUSE Leap, RHEL 9); knows Alpine and Void; when Qt can't load, asks the system which libraries are missing and prints one exact install command (it used to stop with no instruction on minimal Ubuntu, Debian, Fedora and openSUSE); never tries to compile PyQt6; uses the distro's PyQt6 on musl.
+- Fix: `clipdeck --quit` raised an error inside the IPC loop while shutting down.
+
 ### Edit any clip
 - The preview of any text clip has **Edit** (<kbd>Ctrl</kbd>+<kbd>E</kbd>, or "Edit text" in the right-click menu): edit in place, **Save** with <kbd>Ctrl</kbd>+<kbd>S</kbd>, **Cancel** with <kbd>Esc</kbd>. Unsaved changes are never dropped without asking, and every save can be undone from the toast for five seconds.
 - Any size up to the text limit (1,000,000 characters by default): editing always loads the full text first, so a long clip is never saved truncated. A 900,000-character clip opens for editing in under 0.1 s, and its memory is returned when the editor closes.

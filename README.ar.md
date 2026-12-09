@@ -6,6 +6,7 @@
 
 <p align="center">
   <a href="https://github.com/dayahimour/clipdeck/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/dayahimour/clipdeck/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="https://github.com/dayahimour/clipdeck/actions/workflows/distros.yml"><img alt="Linux distros" src="https://github.com/dayahimour/clipdeck/actions/workflows/distros.yml/badge.svg"></a>
   <a href="https://github.com/dayahimour/clipdeck/releases/latest"><img alt="آخر إصدار" src="https://img.shields.io/github/v/release/dayahimour/clipdeck?color=F0764F&label=release"></a>
   <a href="LICENSE"><img alt="MIT" src="https://img.shields.io/badge/license-MIT-2B2A27"></a>
   <img alt="Python 3.10+" src="https://img.shields.io/badge/python-3.10%2B-2B2A27">
@@ -48,7 +49,7 @@ curl -fsSL https://raw.githubusercontent.com/dayahimour/clipdeck/main/install.sh
 2. ينشئ بيئة معزولة في `~/.local/share/clipdeck` (ويستخدم PyQt6 الخاصة بالتوزيعة إن كانت مناسبة).
 3. يثبّت الأمر `clipdeck` في `~/.local/bin` مع أيقونة البرنامج ومدخل القائمة.
 4. يفعّل التشغيل عند الدخول (خدمة systemd للمستخدم أو XDG autostart).
-5. ينبّهك إلى المكوّنات الاختيارية: `libxcb-cursor` و`libXtst` (اللصق التلقائي) و`wl-clipboard` (Wayland) وإضافة AppIndicator (GNOME).
+5. يسأل النظام عن المكتبات الناقصة لـ Qt ويطبع أمراً واحداً لتثبيتها، وينبّهك إلى المكوّنات الاختيارية: `libXtst` (اللصق التلقائي) و`wl-clipboard` (Wayland) وإضافة AppIndicator (GNOME).
 
 لا يكتب أي شيء خارج مجلدك الشخصي.
 </details>
@@ -66,17 +67,22 @@ cd clipdeck
 </details>
 
 <details>
-<summary><b>المتطلبات حسب التوزيعة</b> (اختياري — المثبّت يجلب PyQt6 بنفسه)</summary>
+<summary><b>مُختبَر على كل عائلات توزيعات لينكس</b></summary>
 
 <br>
 
-| التوزيعة | الأمر |
-| --- | --- |
-| Ubuntu · Debian · Mint · Pop!_OS | `sudo apt install python3-venv python3-pyqt6 python3-pyqt6.qtsvg` |
-| Fedora | `sudo dnf install python3-pyqt6` |
-| Arch · Manjaro · EndeavourOS | `sudo pacman -S python-pyqt6 qt6-svg` |
-| openSUSE | `sudo zypper install python3-PyQt6` |
-| Wayland (اختياري) | `wl-clipboard` للالتقاط في الخلفية · `wtype` للصق التلقائي على wlroots |
+مع كل تعديل وكل أسبوع، تُثبّت حاوية جديدة من كل توزيعة أدناه ClipDeck بحساب مستخدم عادي عبر أمر التثبيت نفسه، ولا تفعل إلا ما يطلبه المثبّت، ثم تستخدم البرنامج: تنسخ نصاً (بالعربية أيضاً) ورابطاً فيه تتبّع وصورة، وتفتح النافذة وتغلقها بـ <kbd>Super</kbd>+<kbd>V</kbd>، وتتحقق من أن المعالج لا يُستهلك وهو خامل، ثم تُغلقه. [آخر النتائج](https://github.com/dayahimour/clipdeck/actions/workflows/distros.yml).
+
+| العائلة | مُختبَرة | على الأساس نفسه (مشمولة) |
+| --- | --- | --- |
+| Debian / Ubuntu | Ubuntu 22.04 · 24.04 · الأحدث، Debian 12 · 13، Linux Mint 22، **Kali** (مستخدم عادي وroot) | Pop!_OS وZorin وelementary وMX وParrot… |
+| Fedora / RHEL | Fedora وAlmaLinux 9 | Rocky وCentOS Stream وNobara… |
+| Arch | Arch Linux وManjaro | EndeavourOS وGaruda وCachyOS… |
+| openSUSE | Tumbleweed وLeap 15.6 | |
+| Alpine (musl) | Alpine — بحزمة PyQt6 الخاصة بها (`py3-qt6`) | |
+| Void | Void Linux | |
+
+إن نقص شيء (وحدة `venv`، أو إصدار أحدث من Python، أو مكتبة لـ Qt) يطبع المثبّت الأمر الدقيق لتوزيعتك — وهذا الأمر نفسه جزء مما يُختبر. توزيعة RHEL 10 ونسخها لا تحتوي جلسة X11 أصلاً: يُختبر فيها التثبيت والتشغيل، وتتبع الحافظة فيها عمود GNOME على Wayland في [دعم أسطح المكتب](#دعم-أسطح-المكتب). توزيعات أخرى (Gentoo وNixOS وSlackware…) ليست ضمن الاختبارات التلقائية بعد.
 </details>
 
 **التحديث:** أعد تشغيل أمر التثبيت نفسه. **الإزالة:** انظر [في الأسفل](#الإزالة).
