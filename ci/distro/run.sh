@@ -42,11 +42,14 @@ case " $ID ${ID_LIKE:-} " in
     # RHEL 10 dropped the X server (its desktop is GNOME on Wayland only); for this
     # X11 smoke test, take Xvfb from EPEL when the base repos no longer have it.
     if ! dnf -q list --available xorg-x11-server-Xvfb >/dev/null 2>&1; then
-      say "No Xvfb in the base repos (RHEL 10+: Wayland-only desktop); trying EPEL for the test"
+      say "No Xvfb in the base repos (RHEL 10+: Wayland-only desktop); trying EPEL"
       dnf -y -q install epel-release >/dev/null 2>&1 || true
       dnf config-manager --set-enabled crb >/dev/null 2>&1 || true
     fi
-    dnf -y -q install python3 bash xorg-x11-server-Xvfb dbus-daemon dejavu-sans-fonts \
+    XVFB_PKG=xorg-x11-server-Xvfb
+    dnf -q list --available "$XVFB_PKG" >/dev/null 2>&1 || dnf -q list --installed "$XVFB_PKG" >/dev/null 2>&1 \
+      || { say "No Xvfb anywhere (RHEL 10+ is Wayland-only): install + start check only"; XVFB_PKG=""; }
+    dnf -y -q install python3 bash $XVFB_PKG dbus-daemon dejavu-sans-fonts \
       mesa-libGL mesa-libEGL libXtst fontconfig findutils which tar gzip
     PKG_INSTALL="dnf -y -q install" ;;
   *" arch "*)
@@ -96,7 +99,7 @@ env = {
     "PATH": f"{home}/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
     "LANG": "C.UTF-8", "XDG_RUNTIME_DIR": runtime,
 }
-for key in ("DISPLAY", "XDG_SESSION_TYPE", "SMOKE_OUT"):
+for key in ("DISPLAY", "XDG_SESSION_TYPE", "SMOKE_OUT", "SMOKE_OUT_DIR"):
     if key in os.environ:
         env[key] = os.environ[key]
 if pw.pw_uid != os.getuid():
@@ -109,6 +112,7 @@ PY
 }
 
 # ----------------------------------------------------------------- 2+3. installer, following its hints
+export SMOKE_OUT_DIR="$OUT"
 APPLIED="$OUT/.applied-hints"
 : > "$APPLIED"
 round=1
@@ -149,6 +153,21 @@ fi
 say "Installed (user had to install: $(wc -l < "$OUT/user-installed-packages.txt") command(s))"
 
 # ----------------------------------------------------------------- 4. smoke test on X11
+if ! command -v Xvfb >/dev/null 2>&1; then
+  # No X server on this distro at all: prove the installed app starts, answers over
+  # IPC and quits cleanly (offscreen), and say plainly what was not tested.
+  as_user "QT_QPA_PLATFORM=offscreen ~/.local/bin/clipdeck --background > \$SMOKE_OUT_DIR/clipdeck.log 2>&1 &
+    ok=0; for i in \$(seq 1 60); do ~/.local/bin/clipdeck --status 2>/dev/null | grep -q state=active && { ok=1; break; }; sleep 0.5; done
+    if [ \$ok = 1 ]; then echo 'PASS installed app starts and answers --status (offscreen)'; else echo 'FAIL installed app did not start'; fi
+    ~/.local/bin/clipdeck --quit >/dev/null 2>&1; sleep 2
+    if grep -q Traceback \$SMOKE_OUT_DIR/clipdeck.log; then echo 'FAIL Python traceback in the app log'; else echo 'PASS no Python traceback in the app log'; fi
+    echo 'NOTE no X server on this distro (Wayland-only): clipboard capture and window checks need the Wayland test'" \
+    > "$OUT/result.txt" 2>&1 || true
+  cat "$OUT/result.txt" | tee -a "$LOG"
+  grep -q '^FAIL' "$OUT/result.txt" && exit 1
+  say "Install + start checks passed (no X11 on this distro)"
+  exit 0
+fi
 export DISPLAY=:99 XDG_SESSION_TYPE=x11 SMOKE_OUT="$OUT"
 as_user "Xvfb :99 -screen 0 1280x800x24 -nolisten tcp >/dev/null 2>&1 &
   for i in \$(seq 1 50); do [ -e /tmp/.X11-unix/X99 ] && break; sleep 0.1; done
