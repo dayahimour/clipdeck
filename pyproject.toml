@@ -50,6 +50,7 @@ clipdeck = "clipdeck.cli:main"
 [project.urls]
 Homepage = "https://github.com/dayahimour/clipdeck"
 Issues = "https://github.com/dayahimour/clipdeck/issues"
+Author = "https://x.com/DayaHimour"
 
 [tool.setuptools.packages.find]
 where = ["src"]

@@ -11,6 +11,7 @@
   <a href="LICENSE"><img alt="MIT" src="https://img.shields.io/badge/license-MIT-2B2A27"></a>
   <img alt="Python 3.10+" src="https://img.shields.io/badge/python-3.10%2B-2B2A27">
   <img alt="Linux" src="https://img.shields.io/badge/linux-X11%20%7C%20Wayland-2B2A27">
+  <a href="https://x.com/DayaHimour"><img alt="Follow @DayaHimour on X" src="https://img.shields.io/badge/follow-%40DayaHimour-2B2A27?logo=x&logoColor=white"></a>
 </p>
 
 <p align="center">
@@ -359,6 +360,10 @@ Python 3.10+ وPyQt6 وSQLite وربط `ctypes` مع `libX11` و`libXtst`، دو
 ## شكر
 
 قواعد تنظيف الروابط منقولة من [منظّف الروابط](https://dayahimour.org/ar/link-cleaner/) في dayahimour.org. شعارات المنصات من [Simple Icons](https://simpleicons.org) (CC0).
+
+## المطوّر
+
+طوّره **Daya Himour**. تابع التحديثات والإصدارات الجديدة وأدوات أخرى على X: [@DayaHimour](https://x.com/DayaHimour)، أو زُر [dayahimour.org](https://dayahimour.org/ar/).
 
 ## الرخصة
 

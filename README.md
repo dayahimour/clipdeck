@@ -9,6 +9,7 @@
   <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-2B2A27"></a>
   <img alt="Python 3.10+" src="https://img.shields.io/badge/python-3.10%2B-2B2A27">
   <img alt="Linux X11 and Wayland" src="https://img.shields.io/badge/linux-X11%20%7C%20Wayland-2B2A27">
+  <a href="https://x.com/DayaHimour"><img alt="Follow @DayaHimour on X" src="https://img.shields.io/badge/follow-%40DayaHimour-2B2A27?logo=x&logoColor=white"></a>
 </p>
 
 <p align="center">
@@ -357,6 +358,10 @@ Contributions are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md). Please ope
 ## Credits
 
 Link-cleaning rules ported from the [Link Cleaner](https://dayahimour.org/en/link-cleaner/) on dayahimour.org. Platform marks from [Simple Icons](https://simpleicons.org) (CC0).
+
+## Author
+
+Built by **Daya Himour**. Follow along on X — [@DayaHimour](https://x.com/DayaHimour) — for updates, new releases and other tools, or visit [dayahimour.org](https://dayahimour.org).
 
 ## License
 
