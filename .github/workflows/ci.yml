@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-14]
+        os: [ubuntu-latest, windows-latest, macos-latest]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -28,13 +28,20 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Run Rust unit tests
-        run: cargo test --verbose
+        shell: bash
+        run: |
+          set -o pipefail
+          if ! cargo test --verbose 2>&1 | tee test-output.log; then
+            SUMMARY=$(grep -E '(FAILED|panicked at|error(\[E[0-9]+\])?:)' test-output.log | tail -n 15 | tr '\n' ' ')
+            echo "::error::cargo test failed: ${SUMMARY}"
+            exit 1
+          fi
 
       - name: Build optimized release binary
         run: cargo build --release
 
       - name: Cross-check Intel x86_64 macOS ABI
-        if: matrix.os == 'macos-14'
+        if: matrix.os == 'macos-latest'
         run: |
           rustup target add x86_64-apple-darwin
           cargo check --target x86_64-apple-darwin
@@ -101,7 +108,7 @@ jobs:
           }
 
       - name: Run macOS .app packaging, bench, screenshots & script check
-        if: matrix.os == 'macos-14'
+        if: matrix.os == 'macos-latest'
         run: |
           bash -n install.sh uninstall.sh scripts/package-macos-app.sh
           mkdir -p ci-screens
@@ -116,7 +123,7 @@ jobs:
           echo "ClipDeck.app verified successfully!"
 
       - name: Upload rendered UI screenshots (${{ matrix.os }})
-        if: matrix.os == 'windows-latest' || matrix.os == 'macos-14'
+        if: matrix.os == 'windows-latest' || matrix.os == 'macos-latest'
         uses: actions/upload-artifact@v4
         with:
           name: rendered-screens-${{ matrix.os }}

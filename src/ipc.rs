@@ -186,9 +186,11 @@ mod imp {
     use std::os::windows::ffi::OsStrExt;
     use std::ptr;
     use std::sync::{Arc, Mutex};
-    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_PIPE_CONNECTED, HANDLE, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, GetLastError, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, HANDLE, INVALID_HANDLE_VALUE,
+    };
     use windows_sys::Win32::Storage::FileSystem::{
-        CreateFileW, ReadFile, WriteFile, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_READ,
+        CreateFileW, FlushFileBuffers, ReadFile, WriteFile, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_READ,
         FILE_GENERIC_WRITE, OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
     };
     use windows_sys::Win32::System::Pipes::{
@@ -197,6 +199,9 @@ mod imp {
     };
 
     use crate::paths::ipc_socket_path;
+
+    struct SendHandle(HANDLE);
+    unsafe impl Send for SendHandle {}
 
     fn wide_null(s: &OsStr) -> Vec<u16> {
         s.encode_wide().chain(std::iter::once(0)).collect()
@@ -209,16 +214,26 @@ mod imp {
         };
         let wname = wide_null(path.as_os_str());
         unsafe {
-            WaitNamedPipeW(wname.as_ptr(), 250);
-            let h = CreateFileW(
-                wname.as_ptr(),
-                FILE_GENERIC_READ | FILE_GENERIC_WRITE,
-                0,
-                ptr::null(),
-                OPEN_EXISTING,
-                FILE_ATTRIBUTE_NORMAL,
-                ptr::null_mut(),
-            );
+            let mut h = INVALID_HANDLE_VALUE;
+            for _ in 0..10 {
+                h = CreateFileW(
+                    wname.as_ptr(),
+                    FILE_GENERIC_READ | FILE_GENERIC_WRITE,
+                    0,
+                    ptr::null(),
+                    OPEN_EXISTING,
+                    FILE_ATTRIBUTE_NORMAL,
+                    ptr::null_mut(),
+                );
+                if h != INVALID_HANDLE_VALUE && !h.is_null() {
+                    break;
+                }
+                if GetLastError() == ERROR_PIPE_BUSY {
+                    WaitNamedPipeW(wname.as_ptr(), 250);
+                } else {
+                    return None;
+                }
+            }
             if h == INVALID_HANDLE_VALUE || h.is_null() {
                 return None;
             }
@@ -253,30 +268,40 @@ mod imp {
                 return Ok(None);
             }
             let wname = wide_null(path.as_os_str());
+            // Create the Named Pipe synchronously BEFORE returning so concurrent/immediate
+            // clients and duplicate-instance checks see the live pipe with zero race window.
+            let pipe_handle: HANDLE = unsafe {
+                CreateNamedPipeW(
+                    wname.as_ptr(),
+                    PIPE_ACCESS_DUPLEX,
+                    PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                    1,
+                    4096,
+                    512,
+                    0,
+                    ptr::null(),
+                )
+            };
+            if pipe_handle == INVALID_HANDLE_VALUE || pipe_handle.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+
             let pending = Arc::new(Mutex::new(Vec::<String>::new()));
             let status_text = Arc::new(Mutex::new(format!("ClipDeck {} | state=active", env!("CARGO_PKG_VERSION"))));
             let p_bg = pending.clone();
             let s_bg = status_text.clone();
-            let w_bg = wname.clone();
+            let send_h = SendHandle(pipe_handle);
 
-            std::thread::spawn(move || loop {
-                let h: HANDLE = unsafe {
-                    CreateNamedPipeW(
-                        w_bg.as_ptr(),
-                        PIPE_ACCESS_DUPLEX,
-                        PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-                        4,
-                        4096,
-                        512,
-                        0,
-                        ptr::null(),
-                    )
-                };
-                if h == INVALID_HANDLE_VALUE || h.is_null() {
-                    break;
-                }
-                let connected = unsafe { ConnectNamedPipe(h, ptr::null_mut()) != 0 || GetLastError() == ERROR_PIPE_CONNECTED };
-                if connected {
+            std::thread::spawn(move || {
+                let send_h = send_h;
+                let h = send_h.0;
+                loop {
+                    let connected = unsafe {
+                        ConnectNamedPipe(h, ptr::null_mut()) != 0 || GetLastError() == ERROR_PIPE_CONNECTED
+                    };
+                    if !connected {
+                        break;
+                    }
                     let mut buf = [0u8; 64];
                     let mut read = 0u32;
                     let ok = unsafe { ReadFile(h, buf.as_mut_ptr(), buf.len() as u32, &mut read, ptr::null_mut()) };
@@ -287,7 +312,7 @@ mod imp {
                                 DisconnectNamedPipe(h);
                                 CloseHandle(h);
                             }
-                            break;
+                            return;
                         }
                         let resp = if raw == "ping" {
                             "pong".to_string()
@@ -305,6 +330,7 @@ mod imp {
                         let mut written = 0u32;
                         unsafe {
                             WriteFile(h, out.as_ptr(), out.len() as u32, &mut written, ptr::null_mut());
+                            FlushFileBuffers(h);
                         }
                     }
                     unsafe { DisconnectNamedPipe(h) };
