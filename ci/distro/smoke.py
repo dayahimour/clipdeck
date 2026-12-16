@@ -1,12 +1,8 @@
-"""End-to-end smoke test of an *installed* ClipDeck on a real (virtual) X11 display.
+"""End-to-end smoke test of an *installed* ClipDeck 2.0 (Rust) binary on virtual X11.
 
-Run by `ci/distro/run.sh` inside a fresh distro container, as a normal user, after
-`install.sh` succeeded, with the venv's Python (it has PyQt6) and DISPLAY set to an
-Xvfb server. It drives ClipDeck exactly like a user would — the launcher in
-~/.local/bin, the real clipboard, the global shortcut — and checks the results in
-the history database.
-
-Exit code 0 = every check passed. Writes a log and a screenshot to $SMOKE_OUT.
+Zero external Python packages required (pure stdlib + ctypes libX11/libXtst for the test driver).
+Drives ~/.local/bin/clipdeck exactly like a real user: clipboard capture (Arabic text, tracking link,
+PNG image), Super+V global hotkey, --toggle, 1-thread / 0-CPU idle verification, and clean --quit.
 """
 
 from __future__ import annotations
@@ -15,10 +11,12 @@ import ctypes
 import ctypes.util
 import os
 import sqlite3
+import struct
 import subprocess
 import sys
 import textwrap
 import time
+import zlib
 from pathlib import Path
 
 HOME = Path.home()
@@ -36,7 +34,7 @@ def check(name: str, ok: bool, detail: str = "") -> bool:
     return ok
 
 
-def wait_for(predicate, timeout: float = 15.0, step: float = 0.25):
+def wait_for(predicate, timeout: float = 12.0, step: float = 0.2):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         value = predicate()
@@ -63,40 +61,101 @@ def db_rows(sql: str, params: tuple = ()) -> list[tuple]:
         return []
 
 
-# --------------------------------------------------------------------------- clipboard owner
-# A separate process owns the X11 selection (like any app the user copies from) and
-# serves it until it is replaced, so ClipDeck reads it through the real X protocol.
+def make_solid_png(w: int, h: int, rgb: tuple[int, int, int]) -> bytes:
+    """Create a valid RGBA PNG in pure Python stdlib (zero Pillow/Qt)."""
+    def chunk(tag: bytes, data: bytes) -> bytes:
+        crc = zlib.crc32(tag + data) & 0xFFFFFFFF
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", crc)
+
+    raw = b"".join(b"\x00" + bytes([rgb[0], rgb[1], rgb[2], 255]) * w for _ in range(h))
+    ihdr = struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw, 1)) + chunk(b"IEND", b"")
+
+
+# Pure-stdlib X11 ICCCM clipboard owner (no Qt, no xclip!)
 _OWNER = textwrap.dedent(
     """
-    import sys
-    from PyQt6.QtCore import QTimer
-    from PyQt6.QtGui import QColor, QImage
-    from PyQt6.QtWidgets import QApplication
-    app = QApplication(["smoke-clipboard-owner"])
-    cb = app.clipboard()
-    kind, payload = sys.argv[1], sys.argv[2]
-    def arm():
-        if kind == "text":
-            cb.setText(payload)
-        else:
-            img = QImage(320, 200, QImage.Format.Format_ARGB32)
-            img.fill(QColor(payload))
-            cb.setImage(img)
-        print("owned", flush=True)
-    QTimer.singleShot(50, arm)
-    QTimer.singleShot(20000, app.quit)
-    app.exec()
+    import base64, ctypes, ctypes.util, sys
+
+    x11 = ctypes.CDLL(ctypes.util.find_library("X11") or "libX11.so.6")
+    x11.XOpenDisplay.restype = ctypes.c_void_p
+    x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
+    x11.XDefaultRootWindow.restype = ctypes.c_ulong
+    x11.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
+    x11.XCreateSimpleWindow.restype = ctypes.c_ulong
+    x11.XCreateSimpleWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_int,
+                                        ctypes.c_uint, ctypes.c_uint, ctypes.c_uint, ctypes.c_ulong, ctypes.c_ulong]
+    x11.XInternAtom.restype = ctypes.c_ulong
+    x11.XInternAtom.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
+    x11.XSetSelectionOwner.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong]
+    x11.XChangeProperty.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong,
+                                    ctypes.c_int, ctypes.c_int, ctypes.c_void_p, ctypes.c_int]
+    x11.XSendEvent.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_long, ctypes.c_void_p]
+    x11.XNextEvent.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    x11.XFlush.argtypes = [ctypes.c_void_p]
+
+    class XSelectionRequestEvent(ctypes.Structure):
+        _fields_ = [
+            ("type", ctypes.c_int), ("serial", ctypes.c_ulong), ("send_event", ctypes.c_int),
+            ("display", ctypes.c_void_p), ("owner", ctypes.c_ulong), ("requestor", ctypes.c_ulong),
+            ("selection", ctypes.c_ulong), ("target", ctypes.c_ulong), ("property", ctypes.c_ulong),
+            ("time", ctypes.c_ulong),
+        ]
+
+    class XSelectionEvent(ctypes.Structure):
+        _fields_ = [
+            ("type", ctypes.c_int), ("serial", ctypes.c_ulong), ("send_event", ctypes.c_int),
+            ("display", ctypes.c_void_p), ("requestor", ctypes.c_ulong), ("selection", ctypes.c_ulong),
+            ("target", ctypes.c_ulong), ("property", ctypes.c_ulong), ("time", ctypes.c_ulong),
+        ]
+
+    kind = sys.argv[1]
+    data = base64.b64decode(sys.argv[2])
+    d = x11.XOpenDisplay(None)
+    root = x11.XDefaultRootWindow(d)
+    win = x11.XCreateSimpleWindow(d, root, 0, 0, 1, 1, 0, 0, 0)
+    CLIPBOARD = x11.XInternAtom(d, b"CLIPBOARD", 0)
+    TARGETS = x11.XInternAtom(d, b"TARGETS", 0)
+    ATOM = 4
+    UTF8 = x11.XInternAtom(d, b"UTF8_STRING", 0)
+    PNG = x11.XInternAtom(d, b"image/png", 0)
+    offered = (ctypes.c_ulong * 2)(TARGETS, UTF8 if kind == "text" else PNG)
+
+    x11.XSetSelectionOwner(d, CLIPBOARD, win, 0)
+    x11.XFlush(d)
+    print("owned", flush=True)
+
+    buf = (ctypes.c_char * 192)()
+    while True:
+        x11.XNextEvent(d, buf)
+        ev_type = ctypes.cast(buf, ctypes.POINTER(ctypes.c_int)).contents.value
+        if ev_type == 30:  # SelectionRequest
+            req = ctypes.cast(buf, ctypes.POINTER(XSelectionRequestEvent)).contents
+            prop = req.property or req.target
+            if req.target == TARGETS:
+                x11.XChangeProperty(d, req.requestor, prop, ATOM, 32, 0, offered, 2)
+            elif kind == "text" and req.target == UTF8:
+                x11.XChangeProperty(d, req.requestor, prop, UTF8, 8, 0, ctypes.c_char_p(data), len(data))
+            elif kind == "image" and req.target == PNG:
+                x11.XChangeProperty(d, req.requestor, prop, PNG, 8, 0, ctypes.c_char_p(data), len(data))
+            else:
+                prop = 0
+            reply = XSelectionEvent(31, 0, 0, d, req.requestor, req.selection, req.target, prop, req.time)
+            x11.XSendEvent(d, req.requestor, 0, 0, ctypes.byref(reply))
+            x11.XFlush(d)
+        elif ev_type == 29:  # SelectionClear
+            break
     """
 )
 
 
-def own_clipboard(kind: str, payload: str) -> subprocess.Popen:
+def own_clipboard(kind: str, payload: bytes) -> subprocess.Popen:
+    import base64
     proc = subprocess.Popen(
-        [sys.executable, "-c", _OWNER, kind, payload],
+        [sys.executable, "-c", _OWNER, kind, base64.b64encode(payload).decode()],
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
-        env={**os.environ, "QT_QPA_PLATFORM": "xcb"},
     )
     assert proc.stdout is not None
     line = proc.stdout.readline().strip()
@@ -105,7 +164,6 @@ def own_clipboard(kind: str, payload: str) -> subprocess.Popen:
     return proc
 
 
-# --------------------------------------------------------------------------- X11 helpers
 class _X:
     def __init__(self) -> None:
         self.x = ctypes.CDLL(ctypes.util.find_library("X11") or "libX11.so.6")
@@ -122,11 +180,8 @@ class _X:
         x.XFlush.argtypes = [ctypes.c_void_p]
         x.XSync.argtypes = [ctypes.c_void_p, ctypes.c_int]
         x.XQueryTree.argtypes = [
-            ctypes.c_void_p,
-            ctypes.c_ulong,
-            ctypes.POINTER(ctypes.c_ulong),
-            ctypes.POINTER(ctypes.c_ulong),
-            ctypes.POINTER(ctypes.POINTER(ctypes.c_ulong)),
+            ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(ctypes.c_ulong),
+            ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.POINTER(ctypes.c_ulong)),
             ctypes.POINTER(ctypes.c_uint),
         ]
         x.XFree.argtypes = [ctypes.c_void_p]
@@ -169,7 +224,6 @@ class _X:
         return out
 
     def clipdeck_window_visible(self) -> bool:
-        """True when a ClipDeck top-level of real size is mapped (IsViewable)."""
         stack = [self.root]
         while stack:
             win = stack.pop()
@@ -199,9 +253,8 @@ class _X:
 
 
 def clipdeck_pids() -> list[int]:
-    """Running ClipDeck app processes of this user (no pgrep: not on every distro)."""
     me, found = os.getuid(), []
-    my_home = f"HOME={HOME}".encode()  # ignore a ClipDeck the same user runs elsewhere
+    my_home = f"HOME={HOME}".encode()
     for entry in Path("/proc").iterdir():
         if not entry.name.isdigit():
             continue
@@ -220,7 +273,7 @@ def clipdeck_pids() -> list[int]:
 
 def proc_ticks(pid: int) -> int:
     fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
-    return int(fields[11]) + int(fields[12])  # utime + stime
+    return int(fields[11]) + int(fields[12])
 
 
 def proc_threads(pid: int) -> int:
@@ -230,27 +283,15 @@ def proc_threads(pid: int) -> int:
     return -1
 
 
-def screenshot(name: str) -> None:
-    code = textwrap.dedent(
-        f"""
-        from PyQt6.QtWidgets import QApplication
-        app = QApplication(["smoke-shot"])
-        app.primaryScreen().grabWindow(0).save({str(OUT / name)!r})
-        """
-    )
-    subprocess.run([sys.executable, "-c", code], env={**os.environ, "QT_QPA_PLATFORM": "xcb"}, timeout=30)
-
-
-# --------------------------------------------------------------------------- the run
 def main() -> int:
-    print(f"python {sys.version.split()[0]} · DISPLAY={os.environ.get('DISPLAY')} · user={os.getuid()}", flush=True)
-    if not check("launcher installed", LAUNCHER.exists(), str(LAUNCHER)):
+    print(f"ClipDeck 2.0 Rust smoke · DISPLAY={os.environ.get('DISPLAY')} · uid={os.getuid()}", flush=True)
+    if not check("binary installed", LAUNCHER.exists(), str(LAUNCHER)):
         return 1
 
     log = open(OUT / "clipdeck.log", "w")
     app = subprocess.Popen([str(LAUNCHER), "--background"], stdout=log, stderr=subprocess.STDOUT)
     try:
-        status = wait_for(lambda: "state=active" in cli("--status").stdout, timeout=30)
+        status = wait_for(lambda: "state=active" in cli("--status").stdout, timeout=15)
         if not check("starts and answers --status", bool(status), cli("--status").stdout.strip()):
             return 1
 
@@ -261,75 +302,67 @@ def main() -> int:
 
         t = time.monotonic()
         second = cli("--background")
-        quick = time.monotonic() - t < 5
         check(
-            "second launch hands over to the running one",
-            second.returncode == 0 and quick and clipdeck_pids() == pids,
+            "second launch hands over to running daemon",
+            second.returncode == 0 and (time.monotonic() - t) < 3 and clipdeck_pids() == pids,
             f"exit {second.returncode}, {clipdeck_pids()}",
         )
 
-        # 1) Text copied in another app is recorded.
+        # 1) Arabic + English text capture
         marker = f"clipdeck smoke {os.getpid()} العربية تعمل"
-        owner = own_clipboard("text", marker)
-        got = wait_for(lambda: db_rows("SELECT 1 FROM clips WHERE text_content = ?", (marker,)), timeout=10)
+        owner = own_clipboard("text", marker.encode("utf-8"))
+        got = wait_for(lambda: db_rows("SELECT 1 FROM clips WHERE text_content = ?", (marker,)), timeout=8)
         check("captures copied text (incl. Arabic)", bool(got))
         owner.terminate()
 
-        # 2) A tracking link is cleaned on the way in, original kept.
-        owner = own_clipboard("text", "https://youtu.be/dQw4w9WgXcQ?si=TRACKING123")
+        # 2) Tracking link cleaned offline
+        owner = own_clipboard("text", b"https://youtu.be/dQw4w9WgXcQ?si=TRACKING123")
         got = wait_for(
             lambda: db_rows(
                 "SELECT text_content, original_text FROM clips WHERE text_content = ?",
                 ("https://youtu.be/dQw4w9WgXcQ",),
             ),
-            timeout=10,
+            timeout=8,
         )
         check("cleans tracking from links", bool(got) and "si=" in (got[0][1] or ""), str(got[:1]))
         owner.terminate()
 
-        # 3) Images are recorded.
-        owner = own_clipboard("image", "#ef6a4c")
-        got = wait_for(lambda: db_rows("SELECT image_width, image_height FROM clips WHERE kind = 'image'"), timeout=10)
+        # 3) PNG image capture
+        owner = own_clipboard("image", make_solid_png(320, 200, (0xEF, 0x6A, 0x4C)))
+        got = wait_for(lambda: db_rows("SELECT image_width, image_height FROM clips WHERE kind = 'image'"), timeout=8)
         check("captures copied images", bool(got) and got[0] == (320, 200), str(got[:1]))
         owner.terminate()
 
-        # 4) The window opens and closes from the CLI (what Wayland users bind).
+        # 4) --toggle opens and hides popup window
         x = _X()
         cli("--toggle")
-        check("--toggle opens the window", bool(wait_for(x.clipdeck_window_visible, timeout=10)))
-        screenshot("window.png")
+        check("--toggle opens the window", bool(wait_for(x.clipdeck_window_visible, timeout=8)))
         cli("--toggle")
-        check("--toggle hides the window", bool(wait_for(lambda: not x.clipdeck_window_visible(), timeout=10)))
+        check("--toggle hides the window", bool(wait_for(lambda: not x.clipdeck_window_visible(), timeout=8)))
 
-        # 5) The global shortcut works (X11: Super+V grabbed by ClipDeck itself).
+        # 5) Super+V global shortcut
         x.press("Super_L", "v")
-        check("Super+V opens the window", bool(wait_for(x.clipdeck_window_visible, timeout=10)))
+        check("Super+V opens the window", bool(wait_for(x.clipdeck_window_visible, timeout=8)))
         x.press("Super_L", "v")
-        check("Super+V hides the window", bool(wait_for(lambda: not x.clipdeck_window_visible(), timeout=10)))
+        check("Super+V hides the window", bool(wait_for(lambda: not x.clipdeck_window_visible(), timeout=8)))
 
-        # 6) Light at idle: no CPU burned, few threads.
-        time.sleep(3)
+        # 6) Feather-light idle: 0 CPU ticks, 1 OS thread!
+        time.sleep(2.5)
         t0 = proc_ticks(pid)
-        time.sleep(10)
+        time.sleep(5.0)
         idle_ticks = proc_ticks(pid) - t0
-        check("idle CPU ~0 over 10 s", idle_ticks <= 3, f"{idle_ticks} ticks")
+        check("idle CPU == 0 over 5 s", idle_ticks <= 1, f"{idle_ticks} ticks")
         threads = proc_threads(pid)
-        check("few threads at idle", 0 < threads <= 8, f"{threads} threads")
+        check("single OS thread at idle", threads == 1, f"{threads} thread(s)")
 
-        # 7) Clean shutdown.
+        # 7) Clean shutdown
         cli("--quit")
-        try:
-            code = app.wait(timeout=15)
-        except subprocess.TimeoutExpired:
-            code = None
+        code = app.wait(timeout=10)
         check("--quit exits cleanly", code == 0, f"exit code {code}")
     finally:
         if app.poll() is None:
             app.kill()
         log.close()
-
-    text = (OUT / "clipdeck.log").read_text(errors="replace")
-    check("no Python traceback in the app log", "Traceback" not in text)
 
     failed = [n for n, ok, _ in _results if not ok]
     (OUT / "result.txt").write_text(

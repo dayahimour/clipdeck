@@ -1,9 +1,7 @@
 name: Linux distros
 
-# Install ClipDeck the way a user does, on a fresh container of each distribution,
-# follow the installer's own instructions, then drive the installed app on a virtual
-# X11 display (capture text/links/images, open with Super+V, idle CPU, clean quit).
-# See ci/distro/run.sh and ci/distro/smoke.py.
+# Build ClipDeck 2.0 standalone binaries once (glibc & musl), then install and drive
+# ClipDeck end-to-end across 17 fresh Linux distribution containers on virtual X11.
 
 on:
   push:
@@ -12,16 +10,42 @@ on:
     branches: [main]
   workflow_dispatch:
   schedule:
-    - cron: "17 4 * * 1" # weekly: rolling distros (Arch, Kali, Tumbleweed…) change under us
+    - cron: "17 4 * * 1"
 
 permissions:
   contents: read
 
 jobs:
+  build-binaries:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+      - name: Install musl-tools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends musl-tools
+      - name: Build glibc release binary (Ubuntu 22.04 baseline)
+        run: cargo build --release
+      - name: Build static musl release binary (Alpine & universal Linux)
+        run: CC_x86_64_unknown_linux_musl=musl-gcc cargo build --release --target x86_64-unknown-linux-musl
+      - name: Stage binaries
+        run: |
+          mkdir -p dist-bin
+          cp target/release/clipdeck dist-bin/clipdeck-gnu
+          cp target/x86_64-unknown-linux-musl/release/clipdeck dist-bin/clipdeck-musl
+          ls -lh dist-bin/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: clipdeck-binaries
+          path: dist-bin/
+
   distro:
+    needs: build-binaries
     name: ${{ matrix.name }}
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -41,16 +65,22 @@ jobs:
           - { name: "Manjaro", image: "manjarolinux/base:latest" }
           - { name: "openSUSE Tumbleweed", image: "opensuse/tumbleweed" }
           - { name: "openSUSE Leap 15.6", image: "opensuse/leap:15.6" }
-          - { name: "Alpine (musl)", image: "alpine:latest" }
+          - { name: "Alpine (musl)", image: "alpine:latest", libc: musl }
           - { name: "Void Linux", image: "ghcr.io/void-linux/void-glibc-full:latest" }
     steps:
       - uses: actions/checkout@v4
-
+      - uses: actions/download-artifact@v4
+        with:
+          name: clipdeck-binaries
+          path: dist-bin
       - name: Install as a user and smoke-test
         run: |
+          chmod +x dist-bin/clipdeck-*
           mkdir -p out
+          BIN_NAME="clipdeck-${{ matrix.libc || 'gnu' }}"
           docker run --rm \
             -e RUN_AS="${{ matrix.as || 'user' }}" \
+            -e PREBUILT_BIN="/src/dist-bin/$BIN_NAME" \
             -v "$PWD:/src:ro" -v "$PWD/out:/out" \
             "${{ matrix.image }}" sh /src/ci/distro/run.sh
 
@@ -62,13 +92,9 @@ jobs:
             echo '```'
             cat out/result.txt 2>/dev/null || echo "(no smoke result — install failed; see run.log)"
             echo '```'
-            echo "**Packages the installer asked the user to install:**"
-            echo '```'
-            cat out/user-installed-packages.txt 2>/dev/null || true
-            echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload logs and screenshot
+      - name: Upload logs
         if: always()
         uses: actions/upload-artifact@v4
         with:

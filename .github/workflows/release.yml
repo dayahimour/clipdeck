@@ -1,0 +1,121 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.artifact }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            artifact: clipdeck-linux-x86_64-glibc
+            ext: ""
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-musl
+            artifact: clipdeck-linux-x86_64-musl
+            ext: ""
+            musl: true
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            artifact: clipdeck-linux-aarch64-glibc
+            ext: ""
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            artifact: clipdeck-linux-aarch64-musl
+            ext: ""
+            musl: true
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            artifact: clipdeck-windows-x86_64
+            ext: ".exe"
+          - os: windows-latest
+            target: aarch64-pc-windows-msvc
+            artifact: clipdeck-windows-arm64
+            ext: ".exe"
+          - os: macos-14
+            target: aarch64-apple-darwin
+            artifact: clipdeck-macos-arm64
+            ext: ""
+            macos: true
+          - os: macos-14
+            target: x86_64-apple-darwin
+            artifact: clipdeck-macos-x86_64
+            ext: ""
+            macos: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+      - name: Install musl-tools
+        if: matrix.musl
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends musl-tools
+      - name: Build release binary
+        shell: bash
+        run: |
+          if [ "${{ matrix.musl }}" = "true" ]; then
+            TARGET_UNDERSCORE="${{ matrix.target }}"
+            TARGET_UNDERSCORE="${TARGET_UNDERSCORE//-/_}"
+            export "CC_${TARGET_UNDERSCORE}=musl-gcc"
+            cargo build --release --target ${{ matrix.target }}
+          else
+            cargo build --release --target ${{ matrix.target }}
+          fi
+      - name: Package release archive
+        shell: bash
+        run: |
+          mkdir -p release-out
+          BIN="target/${{ matrix.target }}/release/clipdeck${{ matrix.ext }}"
+          if [ "${{ matrix.ext }}" = ".exe" ]; then
+            cp "$BIN" release-out/clipdeck.exe
+            (cd release-out && 7z a "${{ matrix.artifact }}.zip" clipdeck.exe)
+            rm -f release-out/clipdeck.exe
+          elif [ "${{ matrix.macos }}" = "true" ]; then
+            VERSION="$(awk -F'"' '/^version *=/{print $2; exit}' Cargo.toml)"
+            bash scripts/package-macos-app.sh "$BIN" release-out "$VERSION"
+            cp "$BIN" release-out/clipdeck
+            chmod +x release-out/clipdeck
+            tar -czf "release-out/${{ matrix.artifact }}.tar.gz" -C release-out ClipDeck.app clipdeck
+            rm -rf release-out/ClipDeck.app release-out/clipdeck
+          else
+            cp "$BIN" release-out/clipdeck
+            chmod +x release-out/clipdeck
+            tar -czf "release-out/${{ matrix.artifact }}.tar.gz" -C release-out clipdeck
+            rm -f release-out/clipdeck
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: release-out/*
+
+  publish:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Generate SHA-256 checksums
+        run: |
+          cd artifacts
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: artifacts/*

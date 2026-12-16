@@ -1,39 +1,49 @@
-.PHONY: help dev restart toggle status stop test install install-dev uninstall screenshots icons clean
+.PHONY: help build test dev restart toggle status stop bench install install-dev uninstall screenshots icons clean
 
-PYTHON ?= python3
+CARGO ?= $(shell command -v cargo 2>/dev/null || echo "$(HOME)/.cargo/bin/cargo")
 BIN := $(HOME)/.local/bin/clipdeck
+REL := target/release/clipdeck
 
 help:
-	@echo "ClipDeck Development Commands:"
-	@echo "  make dev          Run ClipDeck directly from ./src (foreground)"
-	@echo "  make restart      Restart background ClipDeck daemon using latest ./src code"
-	@echo "  make toggle       Toggle the floating card"
+	@echo "ClipDeck 2.0 (Pure Rust Feather Engine) Commands:"
+	@echo "  make build        Build optimized standalone release binary (target/release/clipdeck)"
+	@echo "  make test         Run all Rust unit tests"
+	@echo "  make bench        Run live hardware, AVX2 search & memory benchmark suite"
+	@echo "  make dev          Build and run ClipDeck in the foreground"
+	@echo "  make restart      Rebuild and restart background ClipDeck daemon"
+	@echo "  make toggle       Toggle the floating clipboard card"
 	@echo "  make status       Show running daemon status"
 	@echo "  make stop         Stop running daemon"
-	@echo "  make test         Run full pytest suite (headless)"
-	@echo "  make install      Install ClipDeck for current user"
-	@echo "  make install-dev  Install ClipDeck linked directly to ./src (live edits)"
-	@echo "  make screenshots  Regenerate README preview PNGs in assets/screenshots/"
-	@echo "  make icons        Re-render hicolor PNG icons from the SVG logo"
-	@echo "  make clean        Remove build/cache artifacts"
+	@echo "  make install      Build and install ClipDeck for current user (~/.local/bin/clipdeck)"
+	@echo "  make install-dev  Link ~/.local/bin/clipdeck to ./target/release/clipdeck"
+	@echo "  make uninstall    Uninstall ClipDeck (preserves history & settings)"
+	@echo "  make screenshots  Regenerate English README screenshots in assets/screenshots/"
+	@echo "  make icons        Regenerate hicolor PNG + SVG icons from assets/clipdeck.svg"
+	@echo "  make clean        Remove Cargo build artifacts"
 
-dev:
-	PYTHONPATH=src $(PYTHON) -m clipdeck
+build:
+	$(CARGO) build --release
 
-restart:
+test:
+	$(CARGO) test
+
+bench: build
+	./$(REL) --bench
+
+dev: build
+	./$(REL)
+
+restart: build
 	./scripts/dev.sh --restart
 
 toggle:
-	@if [ -x "$(BIN)" ]; then "$(BIN)" --toggle; else PYTHONPATH=src $(PYTHON) -m clipdeck --toggle; fi
+	@if [ -x "$(BIN)" ]; then "$(BIN)" --toggle; else ./$(REL) --toggle; fi
 
 status:
-	@if [ -x "$(BIN)" ]; then "$(BIN)" --status; else PYTHONPATH=src $(PYTHON) -m clipdeck --status; fi
+	@if [ -x "$(BIN)" ]; then "$(BIN)" --status; else ./$(REL) --status; fi
 
 stop:
-	@if [ -x "$(BIN)" ]; then "$(BIN)" --quit; else PYTHONPATH=src $(PYTHON) -m clipdeck --quit; fi
-
-test:
-	QT_QPA_PLATFORM=offscreen PYTHONPATH=src pytest -v
+	@if [ -x "$(BIN)" ]; then "$(BIN)" --quit; else ./$(REL) --quit; fi
 
 install:
 	./install.sh
@@ -44,12 +54,11 @@ install-dev:
 uninstall:
 	./uninstall.sh
 
-screenshots:
-	QT_QPA_PLATFORM=offscreen PYTHONPATH=src $(PYTHON) scripts/render_screenshots.py
+screenshots: build
+	./$(REL) --render-readme-screenshots assets/screenshots
 
-icons:
-	QT_QPA_PLATFORM=offscreen PYTHONPATH=src $(PYTHON) scripts/build_icons.py
+icons: build
+	./$(REL) --render-icons assets/icons/hicolor
 
 clean:
-	rm -rf build dist .pytest_cache src/*.egg-info
-	find . -type d -name "__pycache__" -exec rm -rf {} +
+	$(CARGO) clean
