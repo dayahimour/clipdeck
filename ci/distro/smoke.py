@@ -5,8 +5,6 @@ Drives ~/.local/bin/clipdeck exactly like a real user: clipboard capture (Arabic
 PNG image), Super+V global hotkey, --toggle, 1-thread / 0-CPU idle verification, and clean --quit.
 """
 
-from __future__ import annotations
-
 import ctypes
 import ctypes.util
 import os
@@ -25,16 +23,16 @@ DB = Path(os.environ.get("XDG_DATA_HOME") or HOME / ".local" / "share") / "clipd
 OUT = Path(os.environ.get("SMOKE_OUT", "/tmp/smoke-out"))
 OUT.mkdir(parents=True, exist_ok=True)
 
-_results: list[tuple[str, bool, str]] = []
+_results = []
 
 
-def check(name: str, ok: bool, detail: str = "") -> bool:
+def check(name, ok, detail=""):
     _results.append((name, ok, detail))
-    print(f"[{'PASS' if ok else 'FAIL'}] {name}{(' — ' + detail) if detail else ''}", flush=True)
+    print("[{}] {}{}".format("PASS" if ok else "FAIL", name, (" — " + detail) if detail else ""), flush=True)
     return ok
 
 
-def wait_for(predicate, timeout: float = 12.0, step: float = 0.2):
+def wait_for(predicate, timeout=12.0, step=0.2):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         value = predicate()
@@ -44,15 +42,21 @@ def wait_for(predicate, timeout: float = 12.0, step: float = 0.2):
     return predicate()
 
 
-def cli(*args: str, timeout: float = 15.0) -> subprocess.CompletedProcess:
-    return subprocess.run([str(LAUNCHER), *args], capture_output=True, text=True, timeout=timeout)
+def cli(*args, timeout=15.0):
+    return subprocess.run(
+        [str(LAUNCHER), *args],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        universal_newlines=True,
+        timeout=timeout,
+    )
 
 
-def db_rows(sql: str, params: tuple = ()) -> list[tuple]:
+def db_rows(sql, params=()):
     if not DB.exists():
         return []
     try:
-        con = sqlite3.connect(f"file:{DB}?mode=ro", uri=True, timeout=2)
+        con = sqlite3.connect("file:{}?mode=ro".format(DB), uri=True, timeout=2)
         try:
             return con.execute(sql, params).fetchall()
         finally:
@@ -61,7 +65,7 @@ def db_rows(sql: str, params: tuple = ()) -> list[tuple]:
         return []
 
 
-def make_solid_png(w: int, h: int, rgb: tuple[int, int, int]) -> bytes:
+def make_solid_png(w, h, rgb):
     """Create a valid RGBA PNG in pure Python stdlib (zero Pillow/Qt)."""
     def chunk(tag: bytes, data: bytes) -> bytes:
         crc = zlib.crc32(tag + data) & 0xFFFFFFFF
@@ -149,13 +153,13 @@ _OWNER = textwrap.dedent(
 )
 
 
-def own_clipboard(kind: str, payload: bytes) -> subprocess.Popen:
+def own_clipboard(kind, payload):
     import base64
     proc = subprocess.Popen(
         [sys.executable, "-c", _OWNER, kind, base64.b64encode(payload).decode()],
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
-        text=True,
+        universal_newlines=True,
     )
     assert proc.stdout is not None
     line = proc.stdout.readline().strip()
@@ -212,7 +216,7 @@ class _X:
         x.XGetClassHint.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(XClassHint)]
         x.XGetWindowAttributes.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(XWindowAttributes)]
 
-    def _children(self, win: int) -> list[int]:
+    def _children(self, win):
         root, parent = ctypes.c_ulong(), ctypes.c_ulong()
         kids = ctypes.POINTER(ctypes.c_ulong)()
         n = ctypes.c_uint()
@@ -223,7 +227,7 @@ class _X:
             self.x.XFree(kids)
         return out
 
-    def clipdeck_window_visible(self) -> bool:
+    def clipdeck_window_visible(self):
         stack = [self.root]
         while stack:
             win = stack.pop()
@@ -239,7 +243,7 @@ class _X:
             stack.extend(self._children(win))
         return False
 
-    def press(self, *keysyms: str) -> None:
+    def press(self, *keysyms):
         codes = [self.x.XKeysymToKeycode(self.d, self.x.XStringToKeysym(k.encode())) for k in keysyms]
         for kc in codes:
             self.t.XTestFakeKeyEvent(self.d, kc, 1, 0)
@@ -252,7 +256,7 @@ class _X:
         self.x.XSync(self.d, 0)
 
 
-def clipdeck_pids() -> list[int]:
+def clipdeck_pids():
     me, found = os.getuid(), []
     my_home = f"HOME={HOME}".encode()
     for entry in Path("/proc").iterdir():
@@ -271,19 +275,19 @@ def clipdeck_pids() -> list[int]:
     return sorted(found)
 
 
-def proc_ticks(pid: int) -> int:
-    fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+def proc_ticks(pid):
+    fields = Path("/proc/{}/stat".format(pid)).read_text().rsplit(")", 1)[1].split()
     return int(fields[11]) + int(fields[12])
 
 
-def proc_threads(pid: int) -> int:
-    for line in Path(f"/proc/{pid}/status").read_text().splitlines():
+def proc_threads(pid):
+    for line in Path("/proc/{}/status".format(pid)).read_text().splitlines():
         if line.startswith("Threads:"):
             return int(line.split()[1])
     return -1
 
 
-def main() -> int:
+def main():
     print(f"ClipDeck 2.0 Rust smoke · DISPLAY={os.environ.get('DISPLAY')} · uid={os.getuid()}", flush=True)
     if not check("binary installed", LAUNCHER.exists(), str(LAUNCHER)):
         return 1

@@ -103,10 +103,18 @@ jobs:
               & .\target\release\clipdeck.exe --toggle | Out-Host
               Start-Sleep -Milliseconds 250
               & .\target\release\clipdeck.exe --pause | Out-Host
-              Start-Sleep -Milliseconds 150
-              $st2 = (& .\target\release\clipdeck.exe --status | Out-String).Trim()
+              $pausedOk = $false
+              $st2 = ''
+              for ($i = 0; $i -lt 25; $i++) {
+                Start-Sleep -Milliseconds 100
+                $st2 = (& .\target\release\clipdeck.exe --status 2>$null | Out-String).Trim()
+                if ($st2 -match 'state=paused') {
+                  $pausedOk = $true
+                  break
+                }
+              }
               Write-Host "After pause: $st2"
-              if ($st2 -notmatch 'state=paused') { throw "Expected state=paused, got: $st2" }
+              if (-not $pausedOk) { throw "Expected state=paused, got: $st2" }
               & .\target\release\clipdeck.exe --quit | Out-Host
               if (-not $p.WaitForExit(5000)) { throw 'Windows daemon did not exit cleanly on --quit' }
             } finally {

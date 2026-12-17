@@ -968,8 +968,13 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                     TIMER_TASK => slot.app.process_timers(&mut slot.host),
                     TIMER_IPC => {
                         let cmds = slot.ipc.accept_commands(|| slot.app.status_line(&slot.host));
+                        let had_cmds = !cmds.is_empty();
                         for c in cmds {
                             slot.app.handle_ipc_command(&c, &mut slot.host);
+                        }
+                        if had_cmds {
+                            // Refresh cached status text immediately so the next `--status` sees updated state.
+                            let _ = slot.ipc.accept_commands(|| slot.app.status_line(&slot.host));
                         }
                     }
                     _ => {}
@@ -1217,7 +1222,7 @@ pub fn run_native_app(show_on_start: bool, open_settings_on_start: bool) -> Resu
         let mut host = Win32Host::new(hwnd, w, h)?;
         let app = AppCore::new(storage, &mut host, show_on_start, open_settings_on_start);
 
-        SetTimer(hwnd, TIMER_IPC, 150, None);
+        SetTimer(hwnd, TIMER_IPC, 50, None);
         RT.with(|cell| {
             let mut slot = RuntimeSlot {
                 app,
