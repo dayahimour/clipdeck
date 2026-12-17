@@ -93,6 +93,13 @@ jobs:
             cat out/result.txt 2>/dev/null || echo "(no smoke result — install failed; see run.log)"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+          if [ -f out/result.txt ] && grep -q '^FAIL' out/result.txt; then
+            FAILS=$(grep '^FAIL' out/result.txt | tr '\n' '; ')
+            echo "::error::${{ matrix.name }} smoke failures: ${FAILS}"
+          elif [ ! -f out/result.txt ]; then
+            TAIL=$(tail -n 15 out/run.log 2>/dev/null | tr '\n' ' ')
+            echo "::error::${{ matrix.name }} no result.txt; log tail: ${TAIL}"
+          fi
 
       - name: Upload logs
         if: always()

@@ -65,56 +65,64 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          # 1. Validate PowerShell installer/uninstaller syntax
-          foreach ($f in @('install.ps1', 'uninstall.ps1')) {
-            $tokens = $null; $errs = $null
-            [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $f), [ref]$tokens, [ref]$errs)
-            if ($errs.Count -gt 0) {
-              throw "PowerShell syntax error in ${f}: $($errs | Out-String)"
-            }
-          }
-          # 2. Run native benchmark & render UI PNGs using real Windows fonts
-          New-Item -ItemType Directory -Force -Path ci-screens | Out-Null
-          .\target\release\clipdeck.exe --bench
-          .\target\release\clipdeck.exe --render-preview ci-screens
-          if (-not (Test-Path 'ci-screens\popup-dark.png')) {
-            throw 'Windows --render-preview did not produce popup-dark.png'
-          }
-          # 3. Live Win32 daemon + Named Pipe IPC roundtrip (background -> status -> pause -> toggle -> quit)
-          $p = Start-Process -FilePath (Resolve-Path '.\target\release\clipdeck.exe') -ArgumentList '--background' -PassThru
           try {
-            $ready = $false
-            for ($i = 0; $i -lt 50; $i++) {
-              $st = & .\target\release\clipdeck.exe --status 2>$null
-              if ($st -match 'state=active' -and $st -match 'WIN32') {
-                Write-Host "Windows daemon live: $st"
-                $ready = $true
-                break
+            # 1. Validate PowerShell installer/uninstaller syntax
+            foreach ($f in @('install.ps1', 'uninstall.ps1')) {
+              $tokens = $null; $errs = $null
+              [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $f), [ref]$tokens, [ref]$errs)
+              if ($errs.Count -gt 0) {
+                throw "PowerShell syntax error in ${f}: $($errs | Out-String)"
               }
-              Start-Sleep -Milliseconds 100
             }
-            if (-not $ready) { throw 'Windows daemon did not respond on Named Pipe IPC' }
-            & .\target\release\clipdeck.exe --toggle
-            Start-Sleep -Milliseconds 250
-            & .\target\release\clipdeck.exe --pause
-            Start-Sleep -Milliseconds 150
-            $st2 = & .\target\release\clipdeck.exe --status
-            Write-Host "After pause: $st2"
-            if ($st2 -notmatch 'state=paused') { throw "Expected state=paused, got: $st2" }
-            & .\target\release\clipdeck.exe --quit
-            if (-not $p.WaitForExit(5000)) { throw 'Windows daemon did not exit cleanly on --quit' }
-          } finally {
-            if (-not $p.HasExited) { $p.Kill() }
+            # 2. Run native benchmark & render UI PNGs using real Windows fonts
+            New-Item -ItemType Directory -Force -Path ci-screens | Out-Null
+            .\target\release\clipdeck.exe --bench
+            .\target\release\clipdeck.exe --render-preview ci-screens
+            if (-not (Test-Path 'ci-screens\rust-popup-dark-ar.png') -or -not (Test-Path 'ci-screens\rust-popup-dark-en.png')) {
+              throw "Windows --render-preview missing expected PNGs: $((Get-ChildItem ci-screens | ForEach-Object Name) -join ', ')"
+            }
+            # 3. Live Win32 daemon + Named Pipe IPC roundtrip (background -> status -> pause -> toggle -> quit)
+            $p = Start-Process -FilePath (Resolve-Path '.\target\release\clipdeck.exe') -ArgumentList '--background' -PassThru
+            try {
+              $ready = $false
+              for ($i = 0; $i -lt 50; $i++) {
+                $st = (& .\target\release\clipdeck.exe --status 2>$null | Out-String).Trim()
+                if ($st -match 'state=active' -and $st -match 'WIN32') {
+                  Write-Host "Windows daemon live: $st"
+                  $ready = $true
+                  break
+                }
+                Start-Sleep -Milliseconds 100
+              }
+              if (-not $ready) { throw "Windows daemon did not respond on Named Pipe IPC (exited=$($p.HasExited), last='$st')" }
+              & .\target\release\clipdeck.exe --toggle
+              Start-Sleep -Milliseconds 250
+              & .\target\release\clipdeck.exe --pause
+              Start-Sleep -Milliseconds 150
+              $st2 = (& .\target\release\clipdeck.exe --status | Out-String).Trim()
+              Write-Host "After pause: $st2"
+              if ($st2 -notmatch 'state=paused') { throw "Expected state=paused, got: $st2" }
+              & .\target\release\clipdeck.exe --quit
+              if (-not $p.WaitForExit(5000)) { throw 'Windows daemon did not exit cleanly on --quit' }
+            } finally {
+              if (-not $p.HasExited) { $p.Kill() }
+            }
+          } catch {
+            Write-Host "::error::Windows live smoke failed: $($_.Exception.Message)"
+            exit 1
           }
 
       - name: Run macOS .app packaging, bench, screenshots & script check
         if: matrix.os == 'macos-latest'
         run: |
+          set -euo pipefail
+          trap 'echo "::error::macOS smoke step failed at line $LINENO"' ERR
           bash -n install.sh uninstall.sh scripts/package-macos-app.sh
           mkdir -p ci-screens
           ./target/release/clipdeck --bench
           ./target/release/clipdeck --render-preview ci-screens
-          test -s ci-screens/popup-dark.png
+          test -s ci-screens/rust-popup-dark-ar.png
+          test -s ci-screens/rust-popup-dark-en.png
           bash scripts/package-macos-app.sh target/release/clipdeck dist-app
           test -x dist-app/ClipDeck.app/Contents/MacOS/clipdeck
           test -s dist-app/ClipDeck.app/Contents/Info.plist
