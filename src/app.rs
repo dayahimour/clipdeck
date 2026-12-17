@@ -423,6 +423,13 @@ impl AppCore {
         self.toast_hide_at = Some(Instant::now() + Duration::from_secs_f64(secs));
     }
 
+    fn rebind_hotkeys(&self, host: &mut dyn PlatformHost) {
+        host.bind_hotkeys(&[
+            ("toggle", &self.config.shortcuts.global_toggle),
+            ("pause", &self.config.shortcuts.global_pause),
+        ]);
+    }
+
     fn open_settings(&mut self, host: &mut dyn PlatformHost) {
         self.hibernate_at = None;
         self.clear_hover_preview();
@@ -432,7 +439,6 @@ impl AppCore {
         self.view.preview_clip_id = None;
         self.view.editor = None;
         self.view.confirm = None;
-        host.ungrab_all();
         self.view
             .settings
             .open_with(&self.config, self.storage.get_stats().unwrap_or_default());
@@ -445,14 +451,14 @@ impl AppCore {
     }
 
     fn close_settings_cancel(&mut self, host: &mut dyn PlatformHost) {
+        let was_recording = self.view.settings.recording_shortcut.is_some();
         self.view.settings.open = false;
         self.view.settings.recording_shortcut = None;
         self.view.settings.open_dropdown = None;
         self.view.set_palette(palette_for_theme(&self.config.theme));
-        host.bind_hotkeys(&[
-            ("toggle", &self.config.shortcuts.global_toggle),
-            ("pause", &self.config.shortcuts.global_pause),
-        ]);
+        if was_recording {
+            self.rebind_hotkeys(host);
+        }
         self.needs_repaint = true;
     }
 
@@ -953,6 +959,7 @@ impl AppCore {
             if let Some(field) = self.view.settings.recording_shortcut {
                 if keysym == 0xFF1B {
                     self.view.settings.recording_shortcut = None;
+                    self.rebind_hotkeys(host);
                     self.needs_repaint = true;
                     return;
                 }
@@ -963,6 +970,7 @@ impl AppCore {
                     } else {
                         self.view.settings.set_shortcut(field, String::new());
                         self.view.settings.recording_shortcut = None;
+                        self.rebind_hotkeys(host);
                     }
                     self.needs_repaint = true;
                     return;
@@ -978,6 +986,7 @@ impl AppCore {
                     } else {
                         self.view.settings.set_shortcut(field, sc_str);
                         self.view.settings.recording_shortcut = None;
+                        self.rebind_hotkeys(host);
                     }
                     self.needs_repaint = true;
                 }
@@ -1653,7 +1662,9 @@ impl AppCore {
             }
             HitTarget::SettingsSelectTab(tab) => {
                 self.view.settings.tab = tab;
-                self.view.settings.recording_shortcut = None;
+                if self.view.settings.recording_shortcut.take().is_some() {
+                    self.rebind_hotkeys(host);
+                }
                 self.view.settings.open_dropdown = None;
                 self.needs_repaint = true;
             }
@@ -1701,14 +1712,18 @@ impl AppCore {
             HitTarget::SettingsRecordShortcut(field) => {
                 if self.view.settings.recording_shortcut == Some(field) {
                     self.view.settings.recording_shortcut = None;
+                    self.rebind_hotkeys(host);
                 } else {
                     self.view.settings.recording_shortcut = Some(field);
+                    host.ungrab_all();
                 }
                 self.needs_repaint = true;
             }
             HitTarget::SettingsResetShortcuts => {
                 self.view.settings.draft.shortcuts = ShortcutConfig::default();
-                self.view.settings.recording_shortcut = None;
+                if self.view.settings.recording_shortcut.take().is_some() {
+                    self.rebind_hotkeys(host);
+                }
                 self.needs_repaint = true;
             }
             HitTarget::SettingsToggleCleanLinks => {
@@ -1824,6 +1839,7 @@ mod tests {
         fb: Vec<u32>,
         presents: usize,
         last_clip_text: Option<String>,
+        hotkeys_bound: bool,
     }
 
     impl MockHost {
@@ -1834,6 +1850,7 @@ mod tests {
                 fb: vec![0u32; (crate::render::popup_view::CARD_WIDTH + 36) * (crate::render::popup_view::CARD_HEIGHT + 36)],
                 presents: 0,
                 last_clip_text: None,
+                hotkeys_bound: false,
             }
         }
     }
@@ -1851,8 +1868,8 @@ mod tests {
         fn hide_popup(&mut self) { self.visible = false; }
         fn move_popup(&mut self, _: i32, _: i32) {}
         fn set_cursor(&mut self, kind: CursorKind) { self.cursor = kind; }
-        fn bind_hotkeys(&mut self, _: &[(&str, &str)]) {}
-        fn ungrab_all(&mut self) {}
+        fn bind_hotkeys(&mut self, _: &[(&str, &str)]) { self.hotkeys_bound = true; }
+        fn ungrab_all(&mut self) { self.hotkeys_bound = false; }
         fn capture_active_window(&mut self) {}
         fn restore_focus(&mut self) {}
         fn send_paste_keys(&mut self) {}
@@ -2017,9 +2034,31 @@ mod tests {
         assert!(app.view.search_query.is_empty(), "typing while preview is open must not alter search bar");
         app.view.preview_clip_id = None;
 
-        // 4. Shortcut recorder guardrails: GlobalToggle refuses plain 'V' and refuses empty Backspace
+        // 4. Shortcut recorder guardrails: opening Settings keeps hotkeys bound; only recording ungrabs!
         app.open_settings(&mut host);
-        app.view.settings.recording_shortcut = Some(ShortcutField::GlobalToggle);
+        assert!(host.hotkeys_bound, "opening Settings must keep global hotkeys bound until recording starts");
+        app.view.settings.tab = crate::render::settings_view::SettingsTab::Shortcuts;
+        app.needs_repaint = true;
+        app.paint_if_dirty(&mut host);
+        let rec_rect = app
+            .view
+            .hits
+            .iter()
+            .find(|(_, t)| *t == HitTarget::SettingsRecordShortcut(ShortcutField::GlobalToggle))
+            .map(|(r, _)| *r)
+            .expect("GlobalToggle shortcut recorder button must be present");
+        app.handle_display_event(
+            DisplayEvent::ButtonPress {
+                x: rec_rect.x + rec_rect.w / 2,
+                y: rec_rect.y + rec_rect.h / 2,
+                root_x: 0,
+                root_y: 0,
+                button: 1,
+                state: 0,
+            },
+            &mut host,
+        );
+        assert!(!host.hotkeys_bound, "starting shortcut recording must temporarily ungrab hotkeys");
         let orig_toggle = app.view.settings.draft.shortcuts.global_toggle.clone();
         app.handle_display_event(
             DisplayEvent::KeyPress { keycode: b'v', state: 0, keysym: b'v' as u32, text_char: Some('v') },
@@ -2035,8 +2074,15 @@ mod tests {
         assert_eq!(app.view.settings.draft.shortcuts.global_toggle, orig_toggle);
         assert!(app.view.toast.as_ref().is_some_and(|t| !t.message.is_empty()));
 
+        // Pressing Esc cancels recording and immediately re-binds global hotkeys
+        app.handle_display_event(
+            DisplayEvent::KeyPress { keycode: 0, state: 0, keysym: 0xFF1B, text_char: None },
+            &mut host,
+        );
+        assert!(app.view.settings.recording_shortcut.is_none());
+        assert!(host.hotkeys_bound, "cancelling shortcut recording must immediately re-bind global hotkeys");
+
         // 5. Settings dropdown select: opens menu, Esc closes only dropdown, pick updates draft
-        app.view.settings.recording_shortcut = None;
         app.view.settings.tab = crate::render::settings_view::SettingsTab::General;
         app.view.settings.open_dropdown = Some(SettingsDropdown::Language);
         app.view.settings.dropdown_index = 1;

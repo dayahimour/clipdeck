@@ -1237,7 +1237,13 @@ impl PopupView {
 
         // ---- 11. Themed Confirmation Dialog Overlay (always top-most!) ----
         if let Some(kind) = self.confirm.clone() {
-            self.paint_confirm_overlay(&mut canvas, &kind, lang, rtl, m, cw, ch);
+            let confirm_lang = if self.settings.open {
+                self.settings.draft.language.clone()
+            } else {
+                lang.to_string()
+            };
+            let confirm_rtl = confirm_lang == "ar";
+            self.paint_confirm_overlay(&mut canvas, &kind, &confirm_lang, confirm_rtl, m, cw, ch);
         }
     }
 

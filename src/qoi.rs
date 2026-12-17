@@ -280,6 +280,167 @@ pub fn image_fingerprint(img: &RgbaImage) -> String {
     format!("px:{}", &hasher.finalize().to_hex()[..40])
 }
 
+/// Convert a PNG image to a 32-bit top-down BGRA Windows `CF_DIB` (`BITMAPINFOHEADER` + pixels).
+pub fn png_to_dib(png_bytes: &[u8]) -> Option<Vec<u8>> {
+    let img = decode_png_safe(png_bytes).ok()?;
+    let w = img.width as usize;
+    let h = img.height as usize;
+    let hdr_sz = 40usize;
+    let pix_bytes = w.checked_mul(h)?.checked_mul(4)?;
+    let mut out = vec![0u8; hdr_sz + pix_bytes];
+    out[0..4].copy_from_slice(&(hdr_sz as u32).to_le_bytes());
+    out[4..8].copy_from_slice(&(img.width as i32).to_le_bytes());
+    out[8..12].copy_from_slice(&(-(img.height as i32)).to_le_bytes()); // top-down
+    out[12..14].copy_from_slice(&1u16.to_le_bytes()); // biPlanes
+    out[14..16].copy_from_slice(&32u16.to_le_bytes()); // biBitCount
+    out[16..20].copy_from_slice(&0u32.to_le_bytes()); // BI_RGB
+    out[20..24].copy_from_slice(&(pix_bytes as u32).to_le_bytes());
+    for i in 0..(w * h) {
+        let si = i * 4;
+        let di = hdr_sz + si;
+        out[di] = img.pixels[si + 2];     // B
+        out[di + 1] = img.pixels[si + 1]; // G
+        out[di + 2] = img.pixels[si];     // R
+        out[di + 3] = img.pixels[si + 3]; // A
+    }
+    Some(out)
+}
+
+#[inline]
+fn extract_masked_channel(px: u32, mask: u32) -> u8 {
+    if mask == 0 {
+        return 0;
+    }
+    let shift = mask.trailing_zeros();
+    let max_val = mask >> shift;
+    let v = (px & mask) >> shift;
+    if max_val == 255 {
+        v as u8
+    } else if max_val == 0 {
+        0
+    } else {
+        ((v as u64 * 255 + (max_val as u64 / 2)) / max_val as u64).min(255) as u8
+    }
+}
+
+/// Convert a Windows `CF_DIB` or `CF_DIBV5` buffer (`BI_RGB` or `BI_BITFIELDS`, 24-bit or 32-bit,
+/// bottom-up or top-down, `BITMAPINFOHEADER`/`BITMAPV4HEADER`/`BITMAPV5HEADER`) into a PNG.
+pub fn dib_to_png(dib: &[u8]) -> Option<Vec<u8>> {
+    const BI_RGB: u32 = 0;
+    const BI_BITFIELDS: u32 = 3;
+
+    if dib.len() < 40 {
+        return None;
+    }
+    let read_u32 = |off: usize| -> Option<u32> {
+        Some(u32::from_le_bytes(dib.get(off..off + 4)?.try_into().ok()?))
+    };
+    let read_i32 = |off: usize| -> Option<i32> {
+        Some(i32::from_le_bytes(dib.get(off..off + 4)?.try_into().ok()?))
+    };
+    let read_u16 = |off: usize| -> Option<u16> {
+        Some(u16::from_le_bytes(dib.get(off..off + 2)?.try_into().ok()?))
+    };
+
+    let bi_size = read_u32(0)? as usize;
+    if bi_size < 40 || bi_size > dib.len() {
+        return None;
+    }
+    let bi_width = read_i32(4)?;
+    let bi_height = read_i32(8)?;
+    let bi_bit_count = read_u16(14)?;
+    let bi_compression = read_u32(16)?;
+    let bi_clr_used = read_u32(32)? as usize;
+
+    let w = bi_width.unsigned_abs();
+    let h = bi_height.unsigned_abs();
+    if w == 0 || h == 0 || (w as u64) * (h as u64) > 36_000_000 {
+        return None;
+    }
+    if bi_bit_count != 32 && bi_bit_count != 24 {
+        return None;
+    }
+    if bi_compression != BI_RGB && bi_compression != BI_BITFIELDS {
+        return None;
+    }
+
+    // Determine pixel data offset and bitfield masks per Microsoft BITMAPINFOHEADER / BITMAPV5HEADER spec:
+    // - For biSize == 40 + BI_BITFIELDS, 3 DWORD masks (12 bytes) immediately follow the 40-byte header.
+    // - For biSize >= 52 (BITMAPV2..V5), the RGB(A) masks live inside the header at offsets 40..56.
+    let (r_mask, g_mask, b_mask, a_mask, extra_masks) = if bi_compression == BI_BITFIELDS {
+        let rm = read_u32(40)?;
+        let gm = read_u32(44)?;
+        let bm = read_u32(48)?;
+        let am = if bi_size >= 56 { read_u32(52)? } else { 0 };
+        let extra = if bi_size == 40 { 12usize } else { 0usize };
+        (rm, gm, bm, am, extra)
+    } else {
+        (0x00FF_0000u32, 0x0000_FF00u32, 0x0000_00FFu32, 0xFF00_0000u32, 0usize)
+    };
+
+    let clr_table = bi_clr_used.checked_mul(4)?;
+    let pix_off = bi_size.checked_add(extra_masks)?.checked_add(clr_table)?;
+    let bpp = (bi_bit_count / 8) as usize;
+    let stride = (w as usize).checked_mul(bpp)?.checked_add(3)? & !3;
+    let total_pix_bytes = stride.checked_mul(h as usize)?;
+    if dib.len() < pix_off.checked_add(total_pix_bytes)? {
+        return None;
+    }
+
+    let top_down = bi_height < 0;
+    let mut rgba = vec![255u8; (w as usize) * (h as usize) * 4];
+    let mut any_nonzero_alpha = false;
+
+    for y in 0..h as usize {
+        let sy = if top_down { y } else { (h as usize - 1) - y };
+        let row_start = pix_off + sy * stride;
+        let src = &dib[row_start..row_start + stride];
+        for x in 0..w as usize {
+            let di = (y * w as usize + x) * 4;
+            let si = x * bpp;
+            if bpp == 3 {
+                rgba[di] = src[si + 2];
+                rgba[di + 1] = src[si + 1];
+                rgba[di + 2] = src[si];
+                rgba[di + 3] = 255;
+            } else if bi_compression == BI_RGB {
+                rgba[di] = src[si + 2];
+                rgba[di + 1] = src[si + 1];
+                rgba[di + 2] = src[si];
+                let a = src[si + 3];
+                if a != 0 {
+                    any_nonzero_alpha = true;
+                }
+                rgba[di + 3] = a;
+            } else {
+                let px = u32::from_le_bytes([src[si], src[si + 1], src[si + 2], src[si + 3]]);
+                rgba[di] = extract_masked_channel(px, r_mask);
+                rgba[di + 1] = extract_masked_channel(px, g_mask);
+                rgba[di + 2] = extract_masked_channel(px, b_mask);
+                let a = if a_mask != 0 {
+                    extract_masked_channel(px, a_mask)
+                } else {
+                    0
+                };
+                if a != 0 {
+                    any_nonzero_alpha = true;
+                }
+                rgba[di + 3] = a;
+            }
+        }
+    }
+
+    // Windows PrintScreen / Snipping Tool / .NET 32-bit XRGB DIBs leave the alpha byte 0 on every pixel.
+    // Treat all-zero alpha as fully opaque (255), while preserving real alpha whenever any pixel is non-zero.
+    if bpp == 4 && !any_nonzero_alpha {
+        for px in rgba.chunks_exact_mut(4) {
+            px[3] = 255;
+        }
+    }
+
+    encode_png(w, h, &rgba).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -316,5 +477,57 @@ mod tests {
         assert_eq!(thumb.width, 68);
         assert_eq!(thumb.height, 46);
         assert_eq!(&thumb.pixels[0..4], &[240, 118, 79, 255]);
+    }
+
+    #[test]
+    fn test_dib_to_png_bitfields_v5_and_roundtrip() {
+        // 1. BITMAPINFOHEADER (40B) + BI_BITFIELDS (12B masks) + 2x2 bottom-up XRGB (zero alpha -> 255)
+        let mut dib = vec![0u8; 40 + 12 + 2 * 2 * 4];
+        dib[0..4].copy_from_slice(&40u32.to_le_bytes());
+        dib[4..8].copy_from_slice(&2i32.to_le_bytes());
+        dib[8..12].copy_from_slice(&2i32.to_le_bytes()); // bottom-up
+        dib[12..14].copy_from_slice(&1u16.to_le_bytes());
+        dib[14..16].copy_from_slice(&32u16.to_le_bytes());
+        dib[16..20].copy_from_slice(&3u32.to_le_bytes()); // BI_BITFIELDS
+        dib[40..44].copy_from_slice(&0x00FF_0000u32.to_le_bytes());
+        dib[44..48].copy_from_slice(&0x0000_FF00u32.to_le_bytes());
+        dib[48..52].copy_from_slice(&0x0000_00FFu32.to_le_bytes());
+        dib[52..56].copy_from_slice(&0x0000_FF00u32.to_le_bytes()); // bottom-left: green
+        dib[56..60].copy_from_slice(&0x0000_00FFu32.to_le_bytes()); // bottom-right: blue
+        dib[60..64].copy_from_slice(&0x00F0_764Fu32.to_le_bytes()); // top-left: coral
+        dib[64..68].copy_from_slice(&0x00FF_0000u32.to_le_bytes()); // top-right: red
+
+        let png = dib_to_png(&dib).expect("BI_BITFIELDS DIB must decode");
+        let img = decode_png_safe(&png).unwrap();
+        assert_eq!((img.width, img.height), (2, 2));
+        assert_eq!(&img.pixels[0..4], &[240, 118, 79, 255]);
+        assert_eq!(&img.pixels[4..8], &[255, 0, 0, 255]);
+        assert_eq!(&img.pixels[8..12], &[0, 255, 0, 255]);
+        assert_eq!(&img.pixels[12..16], &[0, 0, 255, 255]);
+
+        // 2. BITMAPV5HEADER (124B) + BI_BITFIELDS with genuine alpha (masks inside header, NOT +12!)
+        let mut v5 = vec![0u8; 124 + 2 * 1 * 4];
+        v5[0..4].copy_from_slice(&124u32.to_le_bytes());
+        v5[4..8].copy_from_slice(&2i32.to_le_bytes());
+        v5[8..12].copy_from_slice(&(-1i32).to_le_bytes()); // top-down
+        v5[12..14].copy_from_slice(&1u16.to_le_bytes());
+        v5[14..16].copy_from_slice(&32u16.to_le_bytes());
+        v5[16..20].copy_from_slice(&3u32.to_le_bytes());
+        v5[40..44].copy_from_slice(&0x00FF_0000u32.to_le_bytes());
+        v5[44..48].copy_from_slice(&0x0000_FF00u32.to_le_bytes());
+        v5[48..52].copy_from_slice(&0x0000_00FFu32.to_le_bytes());
+        v5[52..56].copy_from_slice(&0xFF00_0000u32.to_le_bytes());
+        v5[124..128].copy_from_slice(&0x80F0_764Fu32.to_le_bytes());
+        v5[128..132].copy_from_slice(&0x0010_2030u32.to_le_bytes());
+
+        let png_v5 = dib_to_png(&v5).expect("BITMAPV5HEADER DIB must decode");
+        let img_v5 = decode_png_safe(&png_v5).unwrap();
+        assert_eq!(&img_v5.pixels[0..4], &[240, 118, 79, 128]);
+        assert_eq!(&img_v5.pixels[4..8], &[16, 32, 48, 0]);
+
+        // 3. png_to_dib -> dib_to_png roundtrip
+        let dib_rt = png_to_dib(&png).unwrap();
+        let png_rt = dib_to_png(&dib_rt).unwrap();
+        assert_eq!(decode_png_safe(&png_rt).unwrap().pixels, img.pixels);
     }
 }

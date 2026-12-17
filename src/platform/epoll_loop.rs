@@ -95,6 +95,16 @@ impl DisplayBackend {
         }
     }
 
+    /// Non-blocking drain of events that `x11rb` already buffered in memory while awaiting a
+    /// synchronous reply (e.g. `query_pointer`, `get_selection_owner`, `get_input_focus`).
+    /// Must run before `epoll_wait(..., -1)` so a queued `Super+V` hotkey can never stall in RAM!
+    fn drain_buffered_events(&mut self, save_images: bool, max_text_bytes: usize, max_img_bytes: usize) -> Vec<DisplayEvent> {
+        match self {
+            DisplayBackend::X11(b) => b.poll_events(save_images, max_text_bytes, max_img_bytes),
+            DisplayBackend::Wayland(_) => Vec::new(),
+        }
+    }
+
     fn poll_wl_pipe(&mut self) -> Option<DisplayEvent> {
         match self {
             DisplayBackend::X11(_) => None,
@@ -358,6 +368,32 @@ pub fn run_native_app(show_on_start: bool, open_settings_on_start: bool) -> Resu
     let mut events = [libc::epoll_event { events: 0, u64: 0 }; 16];
 
     while app.running {
+        // Drain any X11 events that x11rb buffered in memory during synchronous replies before sleeping!
+        loop {
+            let buffered = host.display.drain_buffered_events(
+                app.config.save_images,
+                app.config.max_text_chars * 4,
+                app.config.max_image_mb * 1024 * 1024,
+            );
+            if host.display.is_disconnected() {
+                disconnected_err = Some("Display server connection lost".into());
+                app.running = false;
+                break;
+            }
+            if buffered.is_empty() {
+                break;
+            }
+            for dev in buffered {
+                app.handle_display_event(dev, &mut host);
+            }
+            if !app.running {
+                break;
+            }
+        }
+        if !app.running {
+            break;
+        }
+
         app.paint_if_dirty(&mut host);
 
         let cur_tray = host.tray.as_ref().map(|t| (t.fd(), t.has_pending_write()));

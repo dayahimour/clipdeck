@@ -2,6 +2,13 @@
 
 All notable changes to **ClipDeck** will be documented in this file.
 
+## [2.0.2] - 2026-12-17
+
+### Reliability Fixes (Linux X11 · Windows Clipboard · UI)
+- **Windows Image Capture (`CF_BITMAP` / `CF_DIBV5` / `BI_BITFIELDS`):** fixed capturing screenshots and bitmaps placed by PrintScreen, Snipping Tool, Paint, and .NET (`CF_BITMAP` / `CF_DIBV5` with automatic `CF_DIB` synthesis), added full `BI_BITFIELDS` + `BITMAPV4/V5HEADER` mask offset decoding with opaque XRGB fallback, and added brief `OpenClipboard` contention retries so copies from busy apps are never dropped.
+- **Linux X11 Hotkey & Stacking Reliability (`Super+V`):** drained in-memory buffered `x11rb` events before sleeping in `epoll_wait`, re-applied `_NET_WM_STATE` (`ABOVE`, `SKIP_TASKBAR`, `SKIP_PAGER`) and `_NET_ACTIVE_WINDOW` on every popup show (since `xfwm4` strips states on withdraw), re-bound global grabs after `MappingNotify`/`XkbMapNotify`, and kept global hotkeys bound while Settings is open (only ungrabbing while actively recording a new shortcut).
+- **Confirmation Dialog Language Sync:** themed confirmation dialogs opened from Settings now follow the active preview language (`settings.draft.language`) instead of the saved language.
+
 ## [2.0.1] - 2026-12-17
 
 ### UX Polish & Cross-Platform Fixes (Linux · Windows · macOS)

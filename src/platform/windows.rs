@@ -25,8 +25,8 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::System::DataExchange::{
     AddClipboardFormatListener, CloseClipboard, EmptyClipboard, EnumClipboardFormats,
-    GetClipboardData, GetClipboardFormatNameW, OpenClipboard, RegisterClipboardFormatW,
-    RemoveClipboardFormatListener, SetClipboardData,
+    GetClipboardData, GetClipboardFormatNameW, IsClipboardFormatAvailable, OpenClipboard,
+    RegisterClipboardFormatW, RemoveClipboardFormatListener, SetClipboardData,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE};
@@ -65,7 +65,7 @@ use crate::config::{format_shortcut_display, normalize_shortcut, AppConfig};
 use crate::i18n::tr;
 use crate::ipc::IpcServer;
 use crate::platform::{is_secret_mime, ClipboardPayload, CursorKind, DisplayEvent};
-use crate::qoi::{decode_png_safe, encode_png};
+use crate::qoi::{dib_to_png, png_to_dib};
 use crate::render::icons::render_tray_icon_argb_be;
 use crate::render::popup_view::{CARD_HEIGHT, CARD_WIDTH, SHADOW_MARGIN};
 use crate::storage::{ClipItem, ClipStorage};
@@ -85,8 +85,10 @@ const MENU_SETTINGS: usize = 1004;
 const MENU_QUIT: usize = 1005;
 const MENU_RECENT_BASE: usize = 2000;
 
-const CF_UNICODETEXT: u32 = 13;
+const CF_BITMAP: u32 = 2;
 const CF_DIB: u32 = 8;
+const CF_UNICODETEXT: u32 = 13;
+const CF_DIBV5: u32 = 17;
 
 fn to_wide(s: &str) -> Vec<u16> {
     OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
@@ -269,9 +271,54 @@ impl Win32Host {
         }
     }
 
+    fn read_dib_as_png(max_img_bytes: usize) -> Option<Vec<u8>> {
+        unsafe {
+            // Try CF_DIBV5 first (preserves true alpha & explicit bitmasks), then fall back to CF_DIB
+            // (which Windows synthesizes automatically from CF_BITMAP / PrintScreen / Snipping Tool).
+            for fmt in [CF_DIBV5, CF_DIB] {
+                if IsClipboardFormatAvailable(fmt) == 0 {
+                    continue;
+                }
+                let h = GetClipboardData(fmt);
+                if h.is_null() {
+                    continue;
+                }
+                let sz = GlobalSize(h);
+                if sz <= size_of::<BITMAPINFOHEADER>() || sz > max_img_bytes * 4 {
+                    continue;
+                }
+                let p = GlobalLock(h) as *const u8;
+                if p.is_null() {
+                    continue;
+                }
+                let dib_bytes = std::slice::from_raw_parts(p, sz);
+                let png_opt = dib_to_png(dib_bytes);
+                GlobalUnlock(h);
+                if png_opt.is_some() {
+                    return png_opt;
+                }
+            }
+            None
+        }
+    }
+
+    fn open_clipboard_retry(&self) -> bool {
+        unsafe {
+            for attempt in 0..6 {
+                if OpenClipboard(self.hwnd) != 0 {
+                    return true;
+                }
+                if attempt < 5 {
+                    std::thread::sleep(std::time::Duration::from_millis(15));
+                }
+            }
+            false
+        }
+    }
+
     fn read_clipboard_payload(&self, save_images: bool, max_text_bytes: usize, max_img_bytes: usize) -> Option<DisplayEvent> {
         unsafe {
-            if OpenClipboard(self.hwnd) == 0 {
+            if !self.open_clipboard_retry() {
                 return None;
             }
             // 1. Inspect clipboard formats for password manager secret markers BEFORE reading data!
@@ -285,7 +332,7 @@ impl Win32Host {
                     has_text = true;
                 } else if fmt == self.png_format && self.png_format != 0 {
                     has_png = true;
-                } else if fmt == CF_DIB {
+                } else if fmt == CF_DIB || fmt == CF_DIBV5 || fmt == CF_BITMAP {
                     has_dib = true;
                 } else {
                     let mut buf = [0u16; 128];
@@ -295,6 +342,13 @@ impl Win32Host {
                     }
                 }
                 fmt = EnumClipboardFormats(fmt);
+            }
+            if !has_dib
+                && (IsClipboardFormatAvailable(CF_DIBV5) != 0
+                    || IsClipboardFormatAvailable(CF_DIB) != 0
+                    || IsClipboardFormatAvailable(CF_BITMAP) != 0)
+            {
+                has_dib = true;
             }
             if is_secret_mime(&names) {
                 CloseClipboard();
@@ -316,22 +370,9 @@ impl Win32Host {
                 }
             }
             if save_images && has_dib && !has_text {
-                let h = GetClipboardData(CF_DIB);
-                if !h.is_null() {
-                    let sz = GlobalSize(h);
-                    if sz > size_of::<BITMAPINFOHEADER>() && sz <= max_img_bytes * 4 {
-                        let p = GlobalLock(h) as *const u8;
-                        if !p.is_null() {
-                            let dib_bytes = std::slice::from_raw_parts(p, sz);
-                            let png_opt = dib_to_png(dib_bytes);
-                            GlobalUnlock(h);
-                            CloseClipboard();
-                            if let Some(png_data) = png_opt {
-                                return Some(DisplayEvent::ClipboardCaptured(ClipboardPayload::Png(png_data)));
-                            }
-                            return None;
-                        }
-                    }
+                if let Some(png_data) = Self::read_dib_as_png(max_img_bytes) {
+                    CloseClipboard();
+                    return Some(DisplayEvent::ClipboardCaptured(ClipboardPayload::Png(png_data)));
                 }
             }
             if has_text {
@@ -353,22 +394,9 @@ impl Win32Host {
                 }
             }
             if save_images && has_dib {
-                let h = GetClipboardData(CF_DIB);
-                if !h.is_null() {
-                    let sz = GlobalSize(h);
-                    if sz > size_of::<BITMAPINFOHEADER>() && sz <= max_img_bytes * 4 {
-                        let p = GlobalLock(h) as *const u8;
-                        if !p.is_null() {
-                            let dib_bytes = std::slice::from_raw_parts(p, sz);
-                            let png_opt = dib_to_png(dib_bytes);
-                            GlobalUnlock(h);
-                            CloseClipboard();
-                            if let Some(png_data) = png_opt {
-                                return Some(DisplayEvent::ClipboardCaptured(ClipboardPayload::Png(png_data)));
-                            }
-                            return None;
-                        }
-                    }
+                if let Some(png_data) = Self::read_dib_as_png(max_img_bytes) {
+                    CloseClipboard();
+                    return Some(DisplayEvent::ClipboardCaptured(ClipboardPayload::Png(png_data)));
                 }
             }
             CloseClipboard();
@@ -595,7 +623,7 @@ impl PlatformHost for Win32Host {
         let wide = to_wide(&text);
         let byte_len = wide.len() * 2;
         unsafe {
-            if OpenClipboard(self.hwnd) == 0 {
+            if !self.open_clipboard_retry() {
                 return;
             }
             EmptyClipboard();
@@ -615,7 +643,7 @@ impl PlatformHost for Win32Host {
     fn set_clipboard_png(&mut self, bytes: Vec<u8>) {
         let dib_opt = png_to_dib(&bytes);
         unsafe {
-            if OpenClipboard(self.hwnd) == 0 {
+            if !self.open_clipboard_retry() {
                 return;
             }
             EmptyClipboard();
@@ -722,75 +750,6 @@ fn create_tray_hicon(size: u32, paused: bool) -> HICON {
         }
     }
     unsafe { CreateIcon(ptr::null_mut(), size as i32, size as i32, 1, 32, mask.as_ptr(), bgra.as_ptr()) }
-}
-
-fn png_to_dib(png_bytes: &[u8]) -> Option<Vec<u8>> {
-    let img = decode_png_safe(png_bytes).ok()?;
-    let w = img.width as usize;
-    let h = img.height as usize;
-    let hdr_sz = size_of::<BITMAPINFOHEADER>();
-    let mut out = vec![0u8; hdr_sz + w * h * 4];
-    let hdr = BITMAPINFOHEADER {
-        biSize: hdr_sz as u32,
-        biWidth: img.width as i32,
-        biHeight: -(img.height as i32), // top-down 32-bit BGRA
-        biPlanes: 1,
-        biBitCount: 32,
-        biCompression: BI_RGB,
-        biSizeImage: (w * h * 4) as u32,
-        biXPelsPerMeter: 0,
-        biYPelsPerMeter: 0,
-        biClrUsed: 0,
-        biClrImportant: 0,
-    };
-    unsafe {
-        ptr::write_unaligned(out.as_mut_ptr().cast::<BITMAPINFOHEADER>(), hdr);
-    }
-    for i in 0..(w * h) {
-        let si = i * 4;
-        let di = hdr_sz + si;
-        out[di] = img.pixels[si + 2];     // B
-        out[di + 1] = img.pixels[si + 1]; // G
-        out[di + 2] = img.pixels[si];     // R
-        out[di + 3] = img.pixels[si + 3]; // A
-    }
-    Some(out)
-}
-
-fn dib_to_png(dib: &[u8]) -> Option<Vec<u8>> {
-    if dib.len() < size_of::<BITMAPINFOHEADER>() {
-        return None;
-    }
-    let hdr = unsafe { ptr::read_unaligned(dib.as_ptr().cast::<BITMAPINFOHEADER>()) };
-    let w = hdr.biWidth.unsigned_abs();
-    let h = hdr.biHeight.unsigned_abs();
-    if w == 0 || h == 0 || (w as u64) * (h as u64) > 36_000_000 {
-        return None;
-    }
-    if hdr.biBitCount != 32 && hdr.biBitCount != 24 {
-        return None;
-    }
-    let bpp = (hdr.biBitCount / 8) as usize;
-    let stride = ((w as usize) * bpp + 3) & !3;
-    let pix_off = hdr.biSize as usize;
-    if dib.len() < pix_off + stride * (h as usize) {
-        return None;
-    }
-    let top_down = hdr.biHeight < 0;
-    let mut rgba = vec![255u8; (w * h * 4) as usize];
-    for y in 0..h as usize {
-        let sy = if top_down { y } else { (h as usize - 1) - y };
-        let src = &dib[pix_off + sy * stride..pix_off + (sy + 1) * stride];
-        for x in 0..w as usize {
-            let di = (y * w as usize + x) * 4;
-            let si = x * bpp;
-            rgba[di] = src[si + 2];
-            rgba[di + 1] = src[si + 1];
-            rgba[di + 2] = src[si];
-            rgba[di + 3] = if bpp == 4 && src[si + 3] != 0 { src[si + 3] } else { 255 };
-        }
-    }
-    encode_png(w, h, &rgba).ok()
 }
 
 fn parse_shortcut_win32(sc: &str) -> Option<(u32, u32)> {

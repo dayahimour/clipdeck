@@ -143,6 +143,7 @@ pub struct X11Backend {
     cursor_theme: (String, u32),
     active_cursor: CursorKind,
     active_grabs: HashMap<(u8, u16), String>,
+    last_bindings: Vec<(String, String)>,
     owned_clipboard: Option<OwnedClipboard>,
     pending_read_stage: Option<ReadStage>,
     incr_state: Option<IncrReceive>,
@@ -481,6 +482,7 @@ impl X11Backend {
             cursor_theme,
             active_cursor: CursorKind::Default,
             active_grabs: HashMap::new(),
+            last_bindings: Vec::new(),
             owned_clipboard: None,
             pending_read_stage: None,
             incr_state: None,
@@ -642,11 +644,44 @@ impl X11Backend {
         self.win_x = x as i16;
         self.win_y = y as i16;
 
+        // Re-apply EWMH floating/above/skip-taskbar states before every map because ICCCM/EWMH WMs
+        // (including xfwm4) strip _NET_WM_STATE when a window is unmapped/withdrawn!
+        if self.atoms.net_wm_state != 0 {
+            let states = [
+                self.atoms.net_wm_state_above,
+                self.atoms.net_wm_state_skip_taskbar,
+                self.atoms.net_wm_state_skip_pager,
+            ];
+            let _ = self.conn.change_property32(
+                PropMode::REPLACE,
+                self.popup_window,
+                self.atoms.net_wm_state,
+                AtomEnum::ATOM,
+                &states,
+            );
+        }
+
         let _ = self.conn.configure_window(
             self.popup_window,
             &ConfigureWindowAux::new().x(x).y(y).stack_mode(StackMode::ABOVE),
         );
         let _ = self.conn.map_window(self.popup_window);
+        // Send EWMH _NET_ACTIVE_WINDOW ClientMessage (source=2 pager/user action) so WMs never
+        // bury the popup behind Chrome/VSCode due to focus-stealing prevention.
+        if self.atoms.net_active_window != 0 {
+            let ev = ClientMessageEvent::new(
+                32,
+                self.popup_window,
+                self.atoms.net_active_window,
+                [2u32, x11rb::CURRENT_TIME, 0, 0, 0],
+            );
+            let _ = self.conn.send_event(
+                false,
+                self.root,
+                EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY,
+                ev,
+            );
+        }
         let _ = self.conn.set_input_focus(InputFocus::POINTER_ROOT, self.popup_window, x11rb::CURRENT_TIME);
         let _ = self.conn.flush();
         self.visible = true;
@@ -664,6 +699,20 @@ impl X11Backend {
             return;
         }
         let _ = self.conn.unmap_window(self.popup_window);
+        // ICCCM XWithdrawWindow protocol: notify WM cleanly so re-mapping always restores stacking & focus
+        let unmap_ev = UnmapNotifyEvent {
+            response_type: UNMAP_NOTIFY_EVENT,
+            sequence: 0,
+            event: self.root,
+            window: self.popup_window,
+            from_configure: false,
+        };
+        let _ = self.conn.send_event(
+            false,
+            self.root,
+            EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY,
+            unmap_ev,
+        );
         let _ = self.conn.flush();
         self.visible = false;
     }
@@ -671,11 +720,20 @@ impl X11Backend {
     // ------------------------------------------------------------------ global hotkeys
     pub fn bind_hotkeys(&mut self, bindings: &[(&str, &str)]) {
         self.ungrab_all();
-        for &(action, shortcut) in bindings {
+        self.last_bindings = bindings
+            .iter()
+            .map(|&(a, s)| (a.to_string(), s.to_string()))
+            .collect();
+        self.apply_saved_bindings();
+    }
+
+    fn apply_saved_bindings(&mut self) {
+        let bindings = self.last_bindings.clone();
+        for (action, shortcut) in bindings {
             if shortcut.trim().is_empty() {
                 continue;
             }
-            if let Some((mods, keysym)) = parse_shortcut_x11(shortcut) {
+            if let Some((mods, keysym)) = parse_shortcut_x11(&shortcut) {
                 if let Some(kc) = self.keysym_to_keycode(keysym) {
                     for &lock in &LOCK_COMBOS {
                         let _ = self.conn.grab_key(
@@ -687,7 +745,7 @@ impl X11Backend {
                             GrabMode::ASYNC,
                         );
                     }
-                    self.active_grabs.insert((kc, mods), action.to_string());
+                    self.active_grabs.insert((kc, mods), action);
                 }
             }
         }
@@ -701,6 +759,7 @@ impl X11Backend {
             }
         }
         self.active_grabs.clear();
+        self.last_bindings.clear();
         let _ = self.conn.flush();
     }
 
@@ -1044,11 +1103,9 @@ impl X11Backend {
                 }
                 Event::KeyPress(k) => {
                     let mods = u16::from(k.state) & RELEVANT_MODS;
-                    if k.event == self.root {
-                        if let Some(act) = self.active_grabs.get(&(k.detail, mods)) {
-                            out.push(X11Event::GlobalHotkey(act.clone()));
-                            continue;
-                        }
+                    if let Some(act) = self.active_grabs.get(&(k.detail, mods)) {
+                        out.push(X11Event::GlobalHotkey(act.clone()));
+                        continue;
                     }
                     let (active_ks, base_ks) = self.resolve_keycode(k.detail, u16::from(k.state));
                     let ch = if (mods & (CTRL_MASK | MOD1_MASK | MOD4_MASK)) == 0 {
@@ -1158,6 +1215,15 @@ impl X11Backend {
                 }
                 Event::MappingNotify(_) | Event::XkbNewKeyboardNotify(_) | Event::XkbMapNotify(_) => {
                     self.reload_keymap();
+                    if !self.last_bindings.is_empty() {
+                        for &(kc, mods) in self.active_grabs.keys() {
+                            for &lock in &LOCK_COMBOS {
+                                let _ = self.conn.ungrab_key(kc, self.root, ModMask::from(mods | lock));
+                            }
+                        }
+                        self.active_grabs.clear();
+                        self.apply_saved_bindings();
+                    }
                 }
                 _ => {
                     let _ = self.xfixes_event_base;
