@@ -179,6 +179,7 @@ pub struct AppCore {
     hibernate_at: Option<Instant>,
     toast_hide_at: Option<Instant>,
     hover_preview_pending: Option<(i64, i32, Instant)>,
+    shown_at: Option<Instant>,
 }
 
 impl AppCore {
@@ -226,6 +227,7 @@ impl AppCore {
             hibernate_at: None,
             toast_hide_at: None,
             hover_preview_pending: None,
+            shown_at: None,
         };
 
         if open_settings_on_start {
@@ -234,6 +236,7 @@ impl AppCore {
             host.capture_active_window();
             app.view.rebuild_layout(&app.items, &app.visible_indices, unix_now(), true);
             host.show_popup(&app.config.popup_position, app.view.margin as i32);
+            app.shown_at = Some(Instant::now());
             app.needs_repaint = true;
         } else {
             app.hibernate_at = Some(Instant::now() + Duration::from_secs(2));
@@ -473,6 +476,7 @@ impl AppCore {
             self.view.hovered_target = None;
             self.reload_history(host, true);
             host.show_popup(&self.config.popup_position, self.view.margin as i32);
+            self.shown_at = Some(Instant::now());
             self.needs_repaint = true;
         }
     }
@@ -727,6 +731,10 @@ impl AppCore {
                 }
             }
             DisplayEvent::FocusOut => {
+                // Ignore transient WM/X11 focus bounces within 120 ms of mapping the popup
+                if self.shown_at.is_some_and(|t| t.elapsed() < Duration::from_millis(120)) {
+                    return;
+                }
                 self.view.ctrl_held = false;
                 self.clear_hover_preview();
                 self.view.hovered_target = None;

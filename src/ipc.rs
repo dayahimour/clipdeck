@@ -57,8 +57,8 @@ mod imp {
             return None;
         }
         let mut stream = UnixStream::connect(&path).ok()?;
-        let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
-        let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+        let _ = stream.set_read_timeout(Some(Duration::from_millis(2000)));
+        let _ = stream.set_write_timeout(Some(Duration::from_millis(2000)));
         stream.write_all(format!("{}\n", cmd.trim()).as_bytes()).ok()?;
 
         let mut buf = Vec::with_capacity(256);
@@ -143,10 +143,17 @@ mod imp {
                         if !peer_uid_matches(&conn) {
                             continue;
                         }
-                        let _ = conn.set_read_timeout(Some(Duration::from_millis(50)));
-                        let _ = conn.set_write_timeout(Some(Duration::from_millis(50)));
+                        let _ = conn.set_nonblocking(false);
+                        let _ = conn.set_read_timeout(Some(Duration::from_millis(250)));
+                        let _ = conn.set_write_timeout(Some(Duration::from_millis(250)));
                         let mut buf = [0u8; MAX_COMMAND_BYTES];
-                        let n = conn.read(&mut buf).unwrap_or(0);
+                        let n = loop {
+                            match conn.read(&mut buf) {
+                                Ok(n) => break n,
+                                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                                Err(_) => break 0,
+                            }
+                        };
                         let raw = String::from_utf8_lossy(&buf[..n]).trim().to_string();
                         let resp = if raw == "ping" {
                             "pong".to_string()

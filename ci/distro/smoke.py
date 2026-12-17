@@ -314,6 +314,10 @@ def main() -> int:
         got = wait_for(lambda: db_rows("SELECT 1 FROM clips WHERE text_content = ?", (marker,)), timeout=8)
         check("captures copied text (incl. Arabic)", bool(got))
         owner.terminate()
+        try:
+            owner.wait(timeout=2)
+        except Exception:
+            pass
 
         # 2) Tracking link cleaned offline
         owner = own_clipboard("text", b"https://youtu.be/dQw4w9WgXcQ?si=TRACKING123")
@@ -326,17 +330,27 @@ def main() -> int:
         )
         check("cleans tracking from links", bool(got) and "si=" in (got[0][1] or ""), str(got[:1]))
         owner.terminate()
+        try:
+            owner.wait(timeout=2)
+        except Exception:
+            pass
 
         # 3) PNG image capture
         owner = own_clipboard("image", make_solid_png(320, 200, (0xEF, 0x6A, 0x4C)))
         got = wait_for(lambda: db_rows("SELECT image_width, image_height FROM clips WHERE kind = 'image'"), timeout=8)
         check("captures copied images", bool(got) and got[0] == (320, 200), str(got[:1]))
         owner.terminate()
+        try:
+            owner.wait(timeout=2)
+        except Exception:
+            pass
 
         # 4) --toggle opens and hides popup window
         x = _X()
-        cli("--toggle")
-        check("--toggle opens the window", bool(wait_for(x.clipdeck_window_visible, timeout=8)))
+        t_open = cli("--toggle")
+        opened = bool(wait_for(x.clipdeck_window_visible, timeout=8))
+        detail = "" if opened else f"rc={t_open.returncode} out={t_open.stdout.strip()!r} err={t_open.stderr.strip()!r} status={cli('--status').stdout.strip()!r}"
+        check("--toggle opens the window", opened, detail)
         cli("--toggle")
         check("--toggle hides the window", bool(wait_for(lambda: not x.clipdeck_window_visible(), timeout=8)))
 

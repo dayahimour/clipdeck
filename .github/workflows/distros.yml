@@ -15,6 +15,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: distros-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build-binaries:
     runs-on: ubuntu-22.04
@@ -59,7 +63,7 @@ jobs:
           - { name: "Kali Linux (as root)", image: "kalilinux/kali-rolling", as: root }
           - { name: "Linux Mint 22", image: "linuxmintd/mint22-amd64" }
           - { name: "Fedora (newest)", image: "fedora:latest" }
-          - { name: "AlmaLinux 9 (RHEL 9)", image: "almalinux:9" }
+          - { name: "AlmaLinux 9 (RHEL 9)", image: "almalinux:9", libc: musl }
           - { name: "AlmaLinux 10 (RHEL 10)", image: "almalinux:10" }
           - { name: "Arch Linux", image: "archlinux:latest" }
           - { name: "Manjaro", image: "manjarolinux/base:latest" }

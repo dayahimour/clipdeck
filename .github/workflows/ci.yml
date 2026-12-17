@@ -9,6 +9,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build-and-test:
     name: Build & Test (${{ matrix.os }})
@@ -75,9 +79,10 @@ jobs:
               }
             }
             # 2. Run native benchmark & render UI PNGs using real Windows fonts
+            # Note: pipe to Out-Host so PowerShell waits synchronously for GUI-subsystem clipdeck.exe!
             New-Item -ItemType Directory -Force -Path ci-screens | Out-Null
-            .\target\release\clipdeck.exe --bench
-            .\target\release\clipdeck.exe --render-preview ci-screens
+            & .\target\release\clipdeck.exe --bench | Out-Host
+            & .\target\release\clipdeck.exe --render-preview ci-screens | Out-Host
             if (-not (Test-Path 'ci-screens\rust-popup-dark-ar.png') -or -not (Test-Path 'ci-screens\rust-popup-dark-en.png')) {
               throw "Windows --render-preview missing expected PNGs: $((Get-ChildItem ci-screens | ForEach-Object Name) -join ', ')"
             }
@@ -95,14 +100,14 @@ jobs:
                 Start-Sleep -Milliseconds 100
               }
               if (-not $ready) { throw "Windows daemon did not respond on Named Pipe IPC (exited=$($p.HasExited), last='$st')" }
-              & .\target\release\clipdeck.exe --toggle
+              & .\target\release\clipdeck.exe --toggle | Out-Host
               Start-Sleep -Milliseconds 250
-              & .\target\release\clipdeck.exe --pause
+              & .\target\release\clipdeck.exe --pause | Out-Host
               Start-Sleep -Milliseconds 150
               $st2 = (& .\target\release\clipdeck.exe --status | Out-String).Trim()
               Write-Host "After pause: $st2"
               if ($st2 -notmatch 'state=paused') { throw "Expected state=paused, got: $st2" }
-              & .\target\release\clipdeck.exe --quit
+              & .\target\release\clipdeck.exe --quit | Out-Host
               if (-not $p.WaitForExit(5000)) { throw 'Windows daemon did not exit cleanly on --quit' }
             } finally {
               if (-not $p.HasExited) { $p.Kill() }

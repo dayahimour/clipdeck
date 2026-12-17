@@ -309,11 +309,11 @@ if [ -n "$PREBUILT_BIN" ]; then
 elif [ "$FORCE_RELEASE" -eq 1 ] || { [ "$FROM_SOURCE" -eq 0 ] && { ! command -v cargo >/dev/null 2>&1 || ! command -v cc >/dev/null 2>&1; }; }; then
   ASSET="clipdeck-linux-${LINUX_ARCH}-${LIBC}.tar.gz"
   TMP_DL_BIN="$(mktemp "${TMPDIR:-/tmp}/clipdeck-bin.XXXXXX")"
-  if download_release_binary "$ASSET" "$TMP_DL_BIN"; then
+  if download_release_binary "$ASSET" "$TMP_DL_BIN" && "$TMP_DL_BIN" --version >/dev/null 2>&1; then
     BUILT_BIN="$TMP_DL_BIN"
   else
-    # Fallback to universal static musl build if glibc asset unavailable
-    if [ "$LIBC" = "glibc" ] && download_release_binary "clipdeck-linux-${LINUX_ARCH}-musl.tar.gz" "$TMP_DL_BIN"; then
+    # Fallback to universal static musl build if glibc asset unavailable or host glibc is older (e.g. RHEL 9 / Debian 11)
+    if [ "$LIBC" = "glibc" ] && download_release_binary "clipdeck-linux-${LINUX_ARCH}-musl.tar.gz" "$TMP_DL_BIN" && "$TMP_DL_BIN" --version >/dev/null 2>&1; then
       BUILT_BIN="$TMP_DL_BIN"
     else
       rm -f "$TMP_DL_BIN"
