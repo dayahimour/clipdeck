@@ -25,8 +25,10 @@ case " $ID ${ID_LIKE:-} " in
     apt-get install -y -qq --no-install-recommends \
       python3 bash xvfb xauth dbus fonts-dejavu-core libx11-6 libxtst6 >/dev/null ;;
   *" suse "*|*" opensuse "*)
-    zypper -n -q refresh
-    zypper -n -q install --no-recommends python3 bash xorg-x11-server-Xvfb dbus-1 \
+    zypper -n -q --gpg-auto-import-keys refresh
+    XVFB_PKG=xorg-x11-server-Xvfb
+    zypper -n -q search -x "$XVFB_PKG" >/dev/null 2>&1 || XVFB_PKG=""
+    zypper -n -q install --no-recommends python3 bash $XVFB_PKG dbus-1 \
       dejavu-fonts libX11-6 libXtst6 ;;
   *" fedora "*|*" rhel "*|*" centos "*)
     if ! dnf -q list --available xorg-x11-server-Xvfb >/dev/null 2>&1; then

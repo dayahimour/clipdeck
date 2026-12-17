@@ -68,7 +68,7 @@ jobs:
           - { name: "Arch Linux", image: "archlinux:latest" }
           - { name: "Manjaro", image: "manjarolinux/base:latest" }
           - { name: "openSUSE Tumbleweed", image: "opensuse/tumbleweed" }
-          - { name: "openSUSE Leap 15.6", image: "opensuse/leap:15.6" }
+          - { name: "openSUSE Leap 16.0", image: "opensuse/leap:16.0" }
           - { name: "Alpine (musl)", image: "alpine:latest", libc: musl }
           - { name: "Void Linux", image: "ghcr.io/void-linux/void-glibc-full:latest" }
     steps:

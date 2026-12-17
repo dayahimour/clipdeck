@@ -94,7 +94,7 @@ cd clipdeck
 | Debian / Ubuntu | Ubuntu 22.04 · 24.04 · الأحدث، Debian 12 · 13، Linux Mint 22، **Kali** (مستخدم عادي وroot) | Pop!_OS وZorin وelementary وMX وParrot… |
 | Fedora / RHEL | Fedora وAlmaLinux 9 · 10 | Rocky وCentOS Stream وNobara… |
 | Arch | Arch Linux وManjaro | EndeavourOS وGaruda وCachyOS… |
-| openSUSE | Tumbleweed وLeap 15.6 | |
+| openSUSE | Tumbleweed وLeap 16.0 | |
 | Alpine (musl) | Alpine — ملف musl ساكن مستقل | |
 | Void | Void Linux | |
 

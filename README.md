@@ -92,7 +92,7 @@ On every change and weekly, ClipDeck 2.0's standalone binary (glibc and static m
 | Debian / Ubuntu | Ubuntu 22.04 · 24.04 · newest, Debian 12 · 13, Linux Mint 22, **Kali** (user and root) | Pop!_OS, Zorin, elementary, MX, Parrot… |
 | Fedora / RHEL | Fedora, AlmaLinux 9 · 10 | Rocky, CentOS Stream, Nobara… |
 | Arch | Arch Linux, Manjaro | EndeavourOS, Garuda, CachyOS… |
-| openSUSE | Tumbleweed, Leap 15.6 | |
+| openSUSE | Tumbleweed, Leap 16.0 | |
 | Alpine (musl) | Alpine — static musl binary | |
 | Void | Void Linux | |
 
