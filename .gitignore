@@ -15,3 +15,6 @@ Thumbs.db
 *.tmp
 *.log
 /out/
+
+# Local benchmark / statistics reports (kept locally, not pushed)
+docs/V2_MIGRATION_AND_BENCHMARKS.md
