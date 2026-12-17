@@ -2,7 +2,7 @@
 
 All notable changes to **ClipDeck** will be documented in this file.
 
-## [Unreleased]
+## [2.0.1] - 2026-12-17
 
 ### UX Polish & Cross-Platform Fixes (Linux · Windows · macOS)
 - **Settings Dropdown Menus:** replaced single-click cycling on Language, Theme, and Window position with native floating dropdown menus (chevron indicator, coral active checkmark, keyboard `↑/↓/Enter/Esc`, outside-click dismissal, and a scalable `SUPPORTED_LANGUAGES` registry ready for additional locales).
