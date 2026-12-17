@@ -1,4 +1,4 @@
-﻿#Requires -Version 5.1
+#Requires -Version 5.1
 <#
 .SYNOPSIS
   ClipDeck 2.0 Zero-Admin Windows Installer (x86_64 & ARM64).
@@ -111,7 +111,7 @@ try {
     $Sc.Arguments  = "--toggle"
     $Sc.WorkingDirectory = $InstallDir
     $Sc.Hotkey = "CTRL+ALT+V"
-    $Sc.Description = "ClipDeck — Fast, private clipboard manager"
+    $Sc.Description = "ClipDeck - Fast, private clipboard manager"
     $Sc.Save()
 } catch {
     Write-Warning "Could not create Start Menu shortcut: $_"
