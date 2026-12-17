@@ -20,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest, macos-15]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -45,7 +45,7 @@ jobs:
         run: cargo build --release
 
       - name: Cross-check Intel x86_64 macOS ABI
-        if: matrix.os == 'macos-latest'
+        if: matrix.os == 'macos-15'
         run: |
           rustup target add x86_64-apple-darwin
           cargo check --target x86_64-apple-darwin
@@ -126,7 +126,7 @@ jobs:
           }
 
       - name: Run macOS .app packaging, bench, screenshots & script check
-        if: matrix.os == 'macos-latest'
+        if: matrix.os == 'macos-15'
         run: |
           set -euo pipefail
           trap 'echo "::error::macOS smoke step failed at line $LINENO"' ERR
@@ -144,7 +144,7 @@ jobs:
           echo "ClipDeck.app verified successfully!"
 
       - name: Upload rendered UI screenshots (${{ matrix.os }})
-        if: matrix.os == 'windows-latest' || matrix.os == 'macos-latest'
+        if: matrix.os == 'windows-latest' || matrix.os == 'macos-15'
         uses: actions/upload-artifact@v4
         with:
           name: rendered-screens-${{ matrix.os }}
