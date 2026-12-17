@@ -17,7 +17,7 @@ use crate::render::palette_for_theme;
 use crate::render::popup_view::{
     ConfirmKind, EditorState, HitTarget, PopupView, ToastState, FILTERS,
 };
-use crate::render::settings_view::ShortcutField;
+use crate::render::settings_view::{dropdown_options, SettingsDropdown, ShortcutField};
 use crate::search::HotSearchIndex;
 use crate::storage::{unix_now, ClipItem, ClipStorage, TextEditUndo};
 
@@ -447,11 +447,25 @@ impl AppCore {
     fn close_settings_cancel(&mut self, host: &mut dyn PlatformHost) {
         self.view.settings.open = false;
         self.view.settings.recording_shortcut = None;
+        self.view.settings.open_dropdown = None;
         self.view.set_palette(palette_for_theme(&self.config.theme));
         host.bind_hotkeys(&[
             ("toggle", &self.config.shortcuts.global_toggle),
             ("pause", &self.config.shortcuts.global_pause),
         ]);
+        self.needs_repaint = true;
+    }
+
+    fn apply_settings_dropdown(&mut self, dd: SettingsDropdown, val: &str) {
+        match dd {
+            SettingsDropdown::Language => self.view.settings.draft.language = val.to_string(),
+            SettingsDropdown::Theme => {
+                self.view.settings.draft.theme = val.to_string();
+                self.view.set_palette(palette_for_theme(&self.view.settings.draft.theme));
+            }
+            SettingsDropdown::Position => self.view.settings.draft.popup_position = val.to_string(),
+        }
+        self.view.settings.open_dropdown = None;
         self.needs_repaint = true;
     }
 
@@ -636,7 +650,18 @@ impl AppCore {
                 }
             }
             TrayAction::OpenSettings => self.open_settings(host),
-            TrayAction::Quit => self.running = false,
+            TrayAction::Quit => {
+                if !host.visible() {
+                    self.hibernate_at = None;
+                    host.capture_active_window();
+                    self.reload_history(host, false);
+                    host.show_popup(&self.config.popup_position, self.view.margin as i32);
+                }
+                self.view.more_menu_open = false;
+                self.view.context_menu = None;
+                self.view.confirm = Some(ConfirmKind::Quit);
+                self.needs_repaint = true;
+            }
         }
     }
 
@@ -815,9 +840,8 @@ impl AppCore {
                                 | HitTarget::ConfirmAccept
                                 | HitTarget::ConfirmCancel
                                 | HitTarget::SettingsSelectTab(_)
-                                | HitTarget::SettingsCycleLang
-                                | HitTarget::SettingsCycleTheme
-                                | HitTarget::SettingsCyclePosition
+                                | HitTarget::SettingsToggleDropdown(_)
+                                | HitTarget::SettingsPickDropdown(_, _)
                                 | HitTarget::SettingsToggleAutoPaste
                                 | HitTarget::SettingsToggleAutostart
                                 | HitTarget::SettingsToggleConfirmClear
@@ -917,6 +941,7 @@ impl AppCore {
                         self.show_toast(tr("toast_cleared_all", &self.config.language).into(), None, 2.2);
                     }
                     ConfirmKind::DiscardEdit => self.view.editor = None,
+                    ConfirmKind::Quit => self.running = false,
                 }
                 self.needs_repaint = true;
             }
@@ -955,6 +980,28 @@ impl AppCore {
                         self.view.settings.recording_shortcut = None;
                     }
                     self.needs_repaint = true;
+                }
+                return;
+            }
+            if let Some(dd) = self.view.settings.open_dropdown {
+                let opts = dropdown_options(dd, &self.view.settings.draft.language);
+                if keysym == 0xFF1B {
+                    self.view.settings.open_dropdown = None;
+                    self.needs_repaint = true;
+                } else if keysym == 0xFF54 && !opts.is_empty() {
+                    self.view.settings.dropdown_index = (self.view.settings.dropdown_index + 1) % opts.len();
+                    self.needs_repaint = true;
+                } else if keysym == 0xFF52 && !opts.is_empty() {
+                    self.view.settings.dropdown_index = if self.view.settings.dropdown_index == 0 {
+                        opts.len() - 1
+                    } else {
+                        self.view.settings.dropdown_index - 1
+                    };
+                    self.needs_repaint = true;
+                } else if (keysym == 0xFF0D || keysym == 0xFF8D) && !opts.is_empty() {
+                    let idx = self.view.settings.dropdown_index.min(opts.len() - 1);
+                    let val = opts[idx].0;
+                    self.apply_settings_dropdown(dd, val);
                 }
                 return;
             }
@@ -1342,13 +1389,30 @@ impl AppCore {
         }
         let shift = (state & SHIFT_MASK) != 0;
         let Some(hit) = self.view.hit_test(x, y) else {
-            if self.view.context_menu.is_some() || self.view.more_menu_open {
+            if self.view.context_menu.is_some()
+                || self.view.more_menu_open
+                || self.view.settings.open_dropdown.is_some()
+            {
                 self.view.context_menu = None;
                 self.view.more_menu_open = false;
+                self.view.settings.open_dropdown = None;
                 self.needs_repaint = true;
             }
             return;
         };
+
+        // Clicking outside an open Settings dropdown must ONLY close the dropdown!
+        if self.view.settings.open
+            && self.view.settings.open_dropdown.is_some()
+            && !matches!(
+                hit,
+                HitTarget::SettingsToggleDropdown(_) | HitTarget::SettingsPickDropdown(_, _)
+            )
+        {
+            self.view.settings.open_dropdown = None;
+            self.needs_repaint = true;
+            return;
+        }
 
         // Clicking outside an open popover menu must ONLY dismiss the menu, never paste the row underneath!
         if self.view.context_menu.is_some()
@@ -1440,7 +1504,11 @@ impl AppCore {
                     self.execute_clear_unpinned(host);
                 }
             }
-            HitTarget::MenuQuit => self.running = false,
+            HitTarget::MenuQuit => {
+                self.view.more_menu_open = false;
+                self.view.confirm = Some(ConfirmKind::Quit);
+                self.needs_repaint = true;
+            }
             HitTarget::Row(rank) => {
                 self.view.more_menu_open = false;
                 self.view.context_menu = None;
@@ -1574,6 +1642,7 @@ impl AppCore {
                             self.show_toast(tr("toast_cleared_all", &self.config.language).into(), None, 2.2);
                         }
                         ConfirmKind::DiscardEdit => self.view.editor = None,
+                        ConfirmKind::Quit => self.running = false,
                     }
                     self.needs_repaint = true;
                 }
@@ -1585,28 +1654,23 @@ impl AppCore {
             HitTarget::SettingsSelectTab(tab) => {
                 self.view.settings.tab = tab;
                 self.view.settings.recording_shortcut = None;
+                self.view.settings.open_dropdown = None;
                 self.needs_repaint = true;
             }
-            HitTarget::SettingsCycleLang => {
-                self.view.settings.draft.language = if self.view.settings.draft.language == "ar" { "en".into() } else { "ar".into() };
+            HitTarget::SettingsToggleDropdown(dd) => {
+                if self.view.settings.open_dropdown == Some(dd) {
+                    self.view.settings.open_dropdown = None;
+                } else {
+                    let opts = dropdown_options(dd, &self.view.settings.draft.language);
+                    let cur = self.view.settings.current_dropdown_value(dd);
+                    self.view.settings.dropdown_index =
+                        opts.iter().position(|(code, _)| *code == cur).unwrap_or(0);
+                    self.view.settings.open_dropdown = Some(dd);
+                }
                 self.needs_repaint = true;
             }
-            HitTarget::SettingsCycleTheme => {
-                self.view.settings.draft.theme = match self.view.settings.draft.theme.as_str() {
-                    "system" => "dark".into(),
-                    "dark" => "light".into(),
-                    _ => "system".into(),
-                };
-                self.view.set_palette(palette_for_theme(&self.view.settings.draft.theme));
-                self.needs_repaint = true;
-            }
-            HitTarget::SettingsCyclePosition => {
-                self.view.settings.draft.popup_position = match self.view.settings.draft.popup_position.as_str() {
-                    "cursor" => "center".into(),
-                    "center" => "top_center".into(),
-                    _ => "cursor".into(),
-                };
-                self.needs_repaint = true;
+            HitTarget::SettingsPickDropdown(dd, val) => {
+                self.apply_settings_dropdown(dd, val);
             }
             HitTarget::SettingsToggleAutoPaste => {
                 self.view.settings.draft.auto_paste = !self.view.settings.draft.auto_paste;
@@ -1684,6 +1748,7 @@ impl AppCore {
                 ]);
                 self.view.settings.open = false;
                 self.view.settings.recording_shortcut = None;
+                self.view.settings.open_dropdown = None;
                 self.reload_history(host, false);
                 self.show_toast(tr("toast_settings_saved", &self.config.language).into(), None, 2.2);
                 self.needs_repaint = true;
@@ -1969,6 +2034,41 @@ mod tests {
         );
         assert_eq!(app.view.settings.draft.shortcuts.global_toggle, orig_toggle);
         assert!(app.view.toast.as_ref().is_some_and(|t| !t.message.is_empty()));
+
+        // 5. Settings dropdown select: opens menu, Esc closes only dropdown, pick updates draft
+        app.view.settings.recording_shortcut = None;
+        app.view.settings.tab = crate::render::settings_view::SettingsTab::General;
+        app.view.settings.open_dropdown = Some(SettingsDropdown::Language);
+        app.view.settings.dropdown_index = 1;
+        app.handle_display_event(
+            DisplayEvent::KeyPress { keycode: 0, state: 0, keysym: 0xFF1B, text_char: None },
+            &mut host,
+        );
+        assert!(app.view.settings.open, "Esc while dropdown open must keep Settings open");
+        assert!(app.view.settings.open_dropdown.is_none());
+
+        app.view.settings.open_dropdown = Some(SettingsDropdown::Language);
+        app.view.settings.dropdown_index = 1;
+        app.handle_display_event(
+            DisplayEvent::KeyPress { keycode: 0, state: 0, keysym: 0xFF0D, text_char: None },
+            &mut host,
+        );
+        assert_eq!(app.view.settings.draft.language, "ar");
+        assert!(app.view.settings.open_dropdown.is_none());
+        app.close_settings_cancel(&mut host);
+
+        // 6. Tray Quit asks for confirmation; Cancel keeps running; IPC quit stops immediately
+        app.handle_tray_action(TrayAction::Quit, &mut host);
+        assert!(app.running, "Tray Quit must ask for confirmation first");
+        assert_eq!(app.view.confirm, Some(ConfirmKind::Quit));
+        app.handle_display_event(
+            DisplayEvent::KeyPress { keycode: 0, state: 0, keysym: 0xFF1B, text_char: None },
+            &mut host,
+        );
+        assert!(app.running);
+        assert!(app.view.confirm.is_none());
+        app.handle_ipc_command("quit", &mut host);
+        assert!(!app.running, "CLI/IPC --quit must stop immediately without modal");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

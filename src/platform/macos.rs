@@ -717,8 +717,14 @@ impl PlatformHost for MacHost {
                 ),
                 _ => {
                     let pt = msg0_point(cls(b"NSEvent\0"), sel(b"mouseLocation\0"));
-                    let x = (pt.x - w * 0.5).clamp(vis_frame.origin.x, vis_frame.origin.x + vis_frame.size.width - w);
-                    let y = (pt.y - h + margin as f64).clamp(vis_frame.origin.y, vis_frame.origin.y + vis_frame.size.height - h);
+                    let pad = 10.0;
+                    let m = margin as f64;
+                    let min_x = vis_frame.origin.x + pad - m;
+                    let max_x = (vis_frame.origin.x + vis_frame.size.width - pad - w + m).max(min_x);
+                    let min_y = vis_frame.origin.y + pad - m;
+                    let max_y = (vis_frame.origin.y + vis_frame.size.height - pad - h + m).max(min_y);
+                    let x = (pt.x - w * 0.5).clamp(min_x, max_x);
+                    let y = (pt.y - h + m).clamp(min_y, max_y);
                     (x, y)
                 }
             };

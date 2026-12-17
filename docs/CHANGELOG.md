@@ -2,6 +2,14 @@
 
 All notable changes to **ClipDeck** will be documented in this file.
 
+## [Unreleased]
+
+### UX Polish & Cross-Platform Fixes (Linux · Windows · macOS)
+- **Settings Dropdown Menus:** replaced single-click cycling on Language, Theme, and Window position with native floating dropdown menus (chevron indicator, coral active checkmark, keyboard `↑/↓/Enter/Esc`, outside-click dismissal, and a scalable `SUPPORTED_LANGUAGES` registry ready for additional locales).
+- **Quit Protection & Windows Relaunch:** added a bilingual Quit confirmation dialog (`ConfirmKind::Quit`) across Linux, Windows, and macOS (from both the `⋯` menu and system tray) to prevent accidental quits from stopping shortcuts and clipboard recording, while keeping CLI `--quit` immediate for scripts/CI; `install.ps1` also binds `Ctrl+Alt+V` on the Windows Start Menu shortcut (`--toggle`) so Windows can wake ClipDeck even after quitting.
+- **Accurate Code Detection:** replaced naive substring checks (`"from "`, `"let "`, `"class "`, `"return "`, `"package "`) with syntax-aware linear detection so normal English prose (e.g. `"Hello from Lenovo…"`) is classified as `Text` rather than `Code`.
+- **Window Edge Padding & Memory Metrics:** added a consistent `10 px` screen-edge safety margin on Linux (X11), Windows, and macOS so the floating card never clips flush against the monitor top/edge, and implemented native process memory reporting in `--bench` on Windows (`K32GetProcessMemoryInfo`) and macOS (`getrusage`).
+
 ## [2.0.0] - 2026-12-16
 
 ### Complete Pure-Rust Rewrite — Feather Engine

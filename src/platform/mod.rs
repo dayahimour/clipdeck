@@ -271,7 +271,42 @@ pub fn read_self_memory() -> (u64, u64, u64, u64, u32) {
         }
         return (rss, pss, pc + pd, anon, threads);
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "windows")]
+    {
+        use std::mem::{size_of, zeroed};
+        use windows_sys::Win32::System::ProcessStatus::{
+            K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX,
+        };
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
+        unsafe {
+            let mut pmc: PROCESS_MEMORY_COUNTERS_EX = zeroed();
+            pmc.cb = size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
+            if K32GetProcessMemoryInfo(
+                GetCurrentProcess(),
+                (&mut pmc as *mut PROCESS_MEMORY_COUNTERS_EX).cast(),
+                pmc.cb,
+            ) != 0
+            {
+                let ws_kb = (pmc.WorkingSetSize as u64) / 1024;
+                let priv_kb = (pmc.PrivateUsage as u64) / 1024;
+                return (ws_kb, priv_kb, priv_kb, priv_kb, 1);
+            }
+        }
+        return (0, 0, 0, 0, 1);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        unsafe {
+            let mut ru: libc::rusage = std::mem::zeroed();
+            if libc::getrusage(libc::RUSAGE_SELF, &mut ru) == 0 {
+                // On macOS, ru_maxrss is in bytes.
+                let rss_kb = (ru.ru_maxrss as u64) / 1024;
+                return (rss_kb, rss_kb, rss_kb, rss_kb, 1);
+            }
+        }
+        return (0, 0, 0, 0, 1);
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
     {
         (0, 0, 0, 0, 1)
     }

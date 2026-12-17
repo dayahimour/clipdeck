@@ -19,7 +19,7 @@ use clipdeck::render::popup_view::{
     ConfirmKind, EditorState, PopupView, CARD_HEIGHT, CARD_WIDTH, SHADOW_MARGIN,
 };
 use clipdeck::render::sdf::render_card_backdrop;
-use clipdeck::render::settings_view::{SettingsTab, ShortcutField};
+use clipdeck::render::settings_view::{SettingsDropdown, SettingsTab, ShortcutField};
 use clipdeck::render::{Canvas, GRAPHITE, PAPER};
 use clipdeck::search::HotSearchIndex;
 use clipdeck::storage::{unix_now, ClipStorage};
@@ -351,6 +351,20 @@ fn render_verification_screenshots(out_dir: &PathBuf) {
     save_shot("rust-settings-general-dark-ar.png", GRAPHITE, "ar", &|v, cfg| {
         v.settings.open_with(cfg, stats.clone());
         v.settings.tab = SettingsTab::General;
+    });
+    save_shot("rust-settings-dropdown-dark-ar.png", GRAPHITE, "ar", &|v, cfg| {
+        v.settings.open_with(cfg, stats.clone());
+        v.settings.tab = SettingsTab::General;
+        v.settings.open_dropdown = Some(SettingsDropdown::Language);
+        v.settings.dropdown_index = 1;
+    });
+    save_shot("rust-settings-dropdown-light-en.png", PAPER, "en", &|v, cfg| {
+        v.settings.open_with(cfg, stats.clone());
+        v.settings.tab = SettingsTab::General;
+        v.settings.open_dropdown = Some(SettingsDropdown::Theme);
+    });
+    save_shot("rust-confirm-quit-dark-ar.png", GRAPHITE, "ar", &|v, _| {
+        v.confirm = Some(ConfirmKind::Quit);
     });
     save_shot("rust-settings-shortcuts-dark-ar.png", GRAPHITE, "ar", &|v, cfg| {
         v.settings.open_with(cfg, stats.clone());

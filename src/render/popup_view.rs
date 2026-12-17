@@ -10,7 +10,9 @@ use std::path::PathBuf;
 
 use super::icons::IconCache;
 use super::sdf::{blit_rounded_rgba, fill_rounded_rect, render_card_backdrop};
-use super::settings_view::{paint_settings_overlay, SettingsState, SettingsTab, ShortcutField};
+use super::settings_view::{
+    paint_settings_overlay, SettingsDropdown, SettingsState, SettingsTab, ShortcutField,
+};
 use super::text::TextEngine;
 use super::{Canvas, Color, Palette};
 use crate::config::{format_shortcut_display, AppConfig};
@@ -51,6 +53,7 @@ pub enum ConfirmKind {
     ClearUnpinned,
     ClearAll,
     DiscardEdit,
+    Quit,
 }
 
 #[derive(Debug, Clone)]
@@ -249,9 +252,8 @@ pub enum HitTarget {
     ConfirmCancel,
     // Settings overlay
     SettingsSelectTab(SettingsTab),
-    SettingsCycleLang,
-    SettingsCycleTheme,
-    SettingsCyclePosition,
+    SettingsToggleDropdown(SettingsDropdown),
+    SettingsPickDropdown(SettingsDropdown, &'static str),
     SettingsToggleAutoPaste,
     SettingsToggleAutostart,
     SettingsToggleConfirmClear,
@@ -2123,7 +2125,7 @@ impl PopupView {
             None,
         );
         let dw = cw - 56;
-        let dh = 164;
+        let dh = 176;
         let dx = m + 28;
         let dy = m + (ch - dh) / 2;
         fill_rounded_rect(canvas, dx as f32, dy as f32, dw as f32, dh as f32, 12.0, p.window_bg, Some(p.hairline_strong));
@@ -2132,30 +2134,29 @@ impl PopupView {
             ConfirmKind::ClearUnpinned => ("confirm_clear_title", "confirm_clear_body", "confirm_clear_btn"),
             ConfirmKind::ClearAll => ("confirm_clear_all_title", "confirm_clear_all_body", "confirm_clear_all_btn"),
             ConfirmKind::DiscardEdit => ("edit_discard_title", "edit_discard_body", "btn_discard"),
+            ConfirmKind::Quit => ("confirm_quit_title", "confirm_quit_body", "confirm_quit_btn"),
         };
         let inner_w = dw - 36;
         self.text.draw_elided(canvas, tr(t_key, lang), dx + 18, dy + 32, inner_w, 15.0, p.text_primary, false, rtl, false);
 
-        // Word-wrap confirmation body across 2 lines so warning text is never truncated
+        // Word-wrap confirmation body up to 3 lines so warning text is never truncated
         let body = tr(b_key, lang);
-        let mut bl1 = String::new();
-        let mut bl2 = String::new();
+        let mut lines: Vec<String> = Vec::new();
+        let mut cur = String::new();
         for word in body.split_whitespace() {
-            if bl2.is_empty() {
-                let cand = if bl1.is_empty() { word.to_string() } else { format!("{bl1} {word}") };
-                if self.text.measure_width(&cand, 12.0, false, rtl).ceil() as i32 <= inner_w {
-                    bl1 = cand;
-                    continue;
-                }
+            let cand = if cur.is_empty() { word.to_string() } else { format!("{cur} {word}") };
+            if lines.len() < 2 && self.text.measure_width(&cand, 12.0, false, rtl).ceil() as i32 > inner_w && !cur.is_empty() {
+                lines.push(cur);
+                cur = word.to_string();
+            } else {
+                cur = cand;
             }
-            if !bl2.is_empty() {
-                bl2.push(' ');
-            }
-            bl2.push_str(word);
         }
-        self.text.draw_elided(canvas, &bl1, dx + 18, dy + 58, inner_w, 12.0, p.text_muted, false, rtl, false);
-        if !bl2.is_empty() {
-            self.text.draw_elided(canvas, &bl2, dx + 18, dy + 76, inner_w, 12.0, p.text_muted, false, rtl, false);
+        if !cur.is_empty() {
+            lines.push(cur);
+        }
+        for (i, line) in lines.iter().take(3).enumerate() {
+            self.text.draw_elided(canvas, line, dx + 18, dy + 58 + i as i32 * 18, inner_w, 12.0, p.text_muted, false, rtl, false);
         }
 
         let by = dy + dh - 48;

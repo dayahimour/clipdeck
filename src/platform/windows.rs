@@ -478,8 +478,13 @@ impl PlatformHost for Win32Host {
                     (cx, cy)
                 }
             };
-            x = x.clamp(work.left - margin, (work.right - w + margin).max(work.left - margin));
-            y = y.clamp(work.top - margin, (work.bottom - h + margin).max(work.top - margin));
+            let pad = 10;
+            let min_x = work.left + pad - margin;
+            let max_x = (work.right - pad - w + margin).max(min_x);
+            let min_y = work.top + pad - margin;
+            let max_y = (work.bottom - pad - h + margin).max(min_y);
+            x = x.clamp(min_x, max_x);
+            y = y.clamp(min_y, max_y);
             self.win_x = x;
             self.win_y = y;
             SetWindowPos(self.hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOSIZE);

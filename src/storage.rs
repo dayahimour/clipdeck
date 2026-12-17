@@ -24,10 +24,62 @@ const SUMMARY_TEXT_CHARS: usize = 1024;
 const SUMMARY_URL_CHARS: usize = 8192;
 const CLASSIFY_SAMPLE_CHARS: usize = 16_384;
 
-const CODE_HINTS: [&str; 16] = [
-    "def ", "class ", "import ", "from ", "function ", "const ", "let ", "return ",
-    "SELECT ", "#!/", "sudo ", "git ", "docker ", "<?php", "package ", "fn ",
-];
+/// Zero-regex, linear-time code detector that avoids matching ordinary English prose
+/// such as "Hello from Lenovo", "Let me know", or "Return the package".
+fn looks_like_code(sample: &str) -> bool {
+    const UNCONDITIONAL: [&str; 4] = ["#!/", "<?php", "SELECT ", "fn "];
+    if UNCONDITIONAL.iter().any(|h| sample.contains(h)) {
+        return true;
+    }
+    if sample.contains('\n') && sample.contains('{') && sample.contains('}') {
+        return true;
+    }
+    for raw_line in sample.lines() {
+        let line = raw_line.trim_start();
+        if line.is_empty() {
+            continue;
+        }
+        // Python `from pkg import ...`
+        if line.starts_with("from ") && line.contains(" import ") {
+            return true;
+        }
+        // Line-leading shell / language declarations
+        if line.starts_with("def ")
+            || line.starts_with("import ")
+            || line.starts_with("sudo ")
+            || line.starts_with("git ")
+            || line.starts_with("docker ")
+            || line.starts_with("pub fn ")
+            || line.starts_with("async fn ")
+            || line.starts_with("struct ")
+            || line.starts_with("impl ")
+        {
+            return true;
+        }
+        // JS/TS/Rust/Java/Go/C++ keywords requiring syntax punctuation so English sentences don't match
+        if (line.starts_with("const ") || line.starts_with("let ")) && (line.contains('=') || line.contains(':')) {
+            return true;
+        }
+        if line.starts_with("function ") && line.contains('(') {
+            return true;
+        }
+        if line.starts_with("class ") && (line.contains('{') || line.contains(':') || line.contains('(')) {
+            return true;
+        }
+        if line.starts_with("package ") && !line.contains(' ') {
+            return false;
+        }
+        if line.starts_with("package ") && (line.ends_with(';') || line.split_whitespace().count() == 2) {
+            return true;
+        }
+        if line.starts_with("return ")
+            && (line.ends_with(';') || line.contains('(') || line.contains('{') || line.contains("=>"))
+        {
+            return true;
+        }
+    }
+    false
+}
 
 pub fn unix_now() -> f64 {
     SystemTime::now()
@@ -125,10 +177,7 @@ pub fn classify_text(text: &str) -> &'static str {
             return "email";
         }
     }
-    if CODE_HINTS.iter().any(|h| sample.contains(h)) {
-        return "code";
-    }
-    if trimmed.contains('\n') && trimmed.contains('{') && trimmed.contains('}') {
+    if looks_like_code(sample) {
         return "code";
     }
     "text"
@@ -908,5 +957,28 @@ mod tests {
         assert_eq!(st.get_item(a.id).unwrap().unwrap().text_content.as_deref(), Some("hello world"));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_classify_text_no_prose_false_positives() {
+        // Ordinary English & Arabic prose must NOT be classified as code
+        assert_eq!(classify_text("Hello from Lenovo IdeaPad Windows 10!"), "text");
+        assert_eq!(classify_text("Let me know when the package arrives from Paris."), "text");
+        assert_eq!(classify_text("Please return the form after class today."), "text");
+        assert_eq!(classify_text("The function works smoothly."), "text");
+        assert_eq!(classify_text("مرحباً بك في ClipDeck 2.0 على ويندوز 10"), "text");
+
+        // Actual code snippets MUST still be classified as code
+        assert_eq!(classify_text("from pathlib import Path"), "code");
+        assert_eq!(classify_text("def hello():\n    return 1"), "code");
+        assert_eq!(classify_text("fn main() { println!(\"hi\"); }"), "code");
+        assert_eq!(classify_text("const x = 42;"), "code");
+        assert_eq!(classify_text("let count: usize = 0;"), "code");
+        assert_eq!(classify_text("function render(a) { return a; }"), "code");
+        assert_eq!(classify_text("SELECT * FROM clips;"), "code");
+        assert_eq!(classify_text("git status --short"), "code");
+        assert_eq!(classify_text("docker compose up -d"), "code");
+        assert_eq!(classify_text("class Foo:\n    pass"), "code");
+        assert_eq!(classify_text("package main"), "code");
     }
 }

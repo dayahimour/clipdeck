@@ -632,8 +632,13 @@ impl X11Backend {
                 }
             }
         };
-        x = x.clamp(-margin, (sw - w + margin).max(-margin));
-        y = y.clamp(-margin, (sh - h + margin).max(-margin));
+        let pad = 10;
+        let min_x = pad - margin;
+        let max_x = (sw - pad - w + margin).max(min_x);
+        let min_y = pad - margin;
+        let max_y = (sh - pad - h + margin).max(min_y);
+        x = x.clamp(min_x, max_x);
+        y = y.clamp(min_y, max_y);
         self.win_x = x as i16;
         self.win_y = y as i16;
 

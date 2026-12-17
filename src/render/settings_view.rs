@@ -5,7 +5,7 @@
 //! live storage & tracker statistics, hover feedback, and the embedded SVG brand mark.
 
 use crate::config::{format_shortcut_display, AppConfig};
-use crate::i18n::{format_bytes, tr};
+use crate::i18n::{format_bytes, language_label, tr, SUPPORTED_LANGUAGES};
 use crate::render::icons::IconCache;
 use crate::render::popup_view::{HitTarget, Rect, CARD_RADIUS};
 use crate::render::sdf::fill_rounded_rect;
@@ -32,12 +32,37 @@ pub enum ShortcutField {
     OpenSettings,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsDropdown {
+    Language,
+    Theme,
+    Position,
+}
+
+pub fn dropdown_options(kind: SettingsDropdown, lang: &str) -> Vec<(&'static str, &'static str)> {
+    match kind {
+        SettingsDropdown::Language => SUPPORTED_LANGUAGES.to_vec(),
+        SettingsDropdown::Theme => vec![
+            ("system", tr("theme_system", lang)),
+            ("dark", tr("theme_dark", lang)),
+            ("light", tr("theme_light", lang)),
+        ],
+        SettingsDropdown::Position => vec![
+            ("cursor", tr("pos_cursor", lang)),
+            ("center", tr("pos_center", lang)),
+            ("top_center", tr("pos_top_center", lang)),
+        ],
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct SettingsState {
     pub open: bool,
     pub tab: SettingsTab,
     pub draft: AppConfig,
     pub recording_shortcut: Option<ShortcutField>,
+    pub open_dropdown: Option<SettingsDropdown>,
+    pub dropdown_index: usize,
     pub stats: StorageStats,
 }
 
@@ -48,6 +73,8 @@ impl SettingsState {
             tab: SettingsTab::General,
             draft: cfg.clone(),
             recording_shortcut: None,
+            open_dropdown: None,
+            dropdown_index: 0,
             stats: StorageStats::default(),
         }
     }
@@ -56,7 +83,17 @@ impl SettingsState {
         self.draft = cfg.clone();
         self.stats = stats;
         self.recording_shortcut = None;
+        self.open_dropdown = None;
+        self.dropdown_index = 0;
         self.open = true;
+    }
+
+    pub fn current_dropdown_value(&self, kind: SettingsDropdown) -> &str {
+        match kind {
+            SettingsDropdown::Language => self.draft.language.as_str(),
+            SettingsDropdown::Theme => self.draft.theme.as_str(),
+            SettingsDropdown::Position => self.draft.popup_position.as_str(),
+        }
     }
 
     pub fn get_shortcut(&self, f: ShortcutField) -> &str {
@@ -229,37 +266,48 @@ pub fn paint_settings_overlay(
     let footer_y = m + ch - 48;
     let bx = m + 16;
     let bw = cw - 32;
+    let mut open_dd_anchor: Option<(SettingsDropdown, i32, i32, i32)> = None;
 
     match state.tab {
         SettingsTab::General => {
             let mut y = body_y;
             let c = &state.draft;
 
-            // Group 1: Appearance (Language, Theme, Position)
+            // Group 1: Appearance (Language, Theme, Position) — Dropdown select buttons
             text.draw_elided(canvas, tr("group_appearance", lang), bx + 4, y + 11, bw - 8, 11.5, p.text_muted, false, rtl, false);
             y += 17;
             let row_h1 = 36;
             let g1_h = 3 * row_h1;
             fill_rounded_rect(canvas, bx as f32, y as f32, bw as f32, g1_h as f32, 10.0, card_bg, Some(p.hairline));
             let appearance_rows = [
-                (tr("label_language", lang), tr(if c.language == "ar" { "lang_ar" } else { "lang_en" }, lang), HitTarget::SettingsCycleLang),
-                (tr("label_theme", lang), tr(match c.theme.as_str() { "dark" => "theme_dark", "light" => "theme_light", _ => "theme_system" }, lang), HitTarget::SettingsCycleTheme),
-                (tr("label_popup_position", lang), tr(match c.popup_position.as_str() { "center" => "pos_center", "top_center" => "pos_top_center", _ => "pos_cursor" }, lang), HitTarget::SettingsCyclePosition),
+                (tr("label_language", lang), language_label(&c.language), SettingsDropdown::Language),
+                (tr("label_theme", lang), tr(match c.theme.as_str() { "dark" => "theme_dark", "light" => "theme_light", _ => "theme_system" }, lang), SettingsDropdown::Theme),
+                (tr("label_popup_position", lang), tr(match c.popup_position.as_str() { "center" => "pos_center", "top_center" => "pos_top_center", _ => "pos_cursor" }, lang), SettingsDropdown::Position),
             ];
-            for (i, (label, value, target)) in appearance_rows.into_iter().enumerate() {
+            for (i, (label, value, dd_kind)) in appearance_rows.into_iter().enumerate() {
                 let ry = y + i as i32 * row_h1;
                 if i > 0 {
                     canvas.fill_rect(bx + 1, ry, bw - 2, 1, p.hairline);
                 }
+                let target = HitTarget::SettingsToggleDropdown(dd_kind);
+                let is_open = state.open_dropdown == Some(dd_kind);
                 let is_hov = hovered == Some(&target);
-                let pill_w = 128;
+                let pill_w = 148;
                 let pill_x = if rtl { bx + 12 } else { bx + bw - pill_w - 12 };
-                let pill_bg = if is_hov { p.row_selected } else { p.window_bg };
-                fill_rounded_rect(canvas, pill_x as f32, (ry + 5) as f32, pill_w as f32, 26.0, 6.0, pill_bg, Some(p.hairline_strong));
-                text.draw_elided(canvas, value, pill_x + 10, ry + 22, pill_w - 20, 12.0, p.text_primary, false, rtl, false);
+                let pill_bg = if is_open || is_hov { p.row_selected } else { p.window_bg };
+                let pill_brd = if is_open { p.accent } else { p.hairline_strong };
+                fill_rounded_rect(canvas, pill_x as f32, (ry + 5) as f32, pill_w as f32, 26.0, 6.0, pill_bg, Some(pill_brd));
+                let chev_x = if rtl { pill_x + 7 } else { pill_x + pill_w - 20 };
+                let chev_col = if is_open { p.accent } else { p.text_muted };
+                icons.draw_icon(canvas, "chevron_down", chev_col, 13, chev_x, ry + 11);
+                let val_x = if rtl { pill_x + 24 } else { pill_x + 10 };
+                text.draw_elided(canvas, value, val_x, ry + 22, pill_w - 34, 12.0, p.text_primary, false, rtl, false);
                 let lx = if rtl { pill_x + pill_w + 12 } else { bx + 14 };
                 text.draw_elided(canvas, label, lx, ry + 22, bw - pill_w - 38, 12.5, p.text_primary, false, rtl, false);
                 hits.push((Rect { x: bx, y: ry, w: bw, h: row_h1 }, target));
+                if is_open {
+                    open_dd_anchor = Some((dd_kind, pill_x, ry + 33, pill_w));
+                }
             }
             y += g1_h + 11;
 
@@ -604,4 +652,57 @@ pub fn paint_settings_overlay(
     fill_rounded_rect(canvas, save_x as f32, sy as f32, sw as f32, 32.0, 7.0, sv_bg, None);
     text.draw_elided(canvas, save_lbl, save_x + 14, sy + 20, sw - 28, 12.5, p.accent_text, false, rtl, false);
     hits.push((Rect { x: save_x, y: sy, w: sw, h: 32 }, HitTarget::SettingsSave));
+
+    // Floating Dropdown Popover (painted last so it renders & hit-tests above all Settings controls)
+    if let Some((dd_kind, pill_x, anchor_y, pill_w)) = open_dd_anchor {
+        let opts = dropdown_options(dd_kind, lang);
+        let cur_val = state.current_dropdown_value(dd_kind);
+        let item_h = 30;
+        let pad_v = 4;
+        let menu_w = (pill_w + 20).max(164);
+        let menu_h = opts.len() as i32 * item_h + pad_v * 2;
+        let menu_x = if rtl {
+            pill_x.clamp(m + 12, m + cw - 12 - menu_w)
+        } else {
+            (pill_x + pill_w - menu_w).clamp(m + 12, m + cw - 12 - menu_w)
+        };
+        let menu_y = if anchor_y + menu_h <= footer_y - 4 {
+            anchor_y
+        } else {
+            (anchor_y - 30 - menu_h).max(body_y)
+        };
+
+        let sh_col = if p.is_dark { Color::rgba(0, 0, 0, 110) } else { Color::rgba(0, 0, 0, 32) };
+        fill_rounded_rect(canvas, (menu_x + 1) as f32, (menu_y + 3) as f32, menu_w as f32, menu_h as f32, 9.0, sh_col, None);
+        let menu_bg = if p.is_dark { p.surface_raised } else { p.window_bg };
+        fill_rounded_rect(canvas, menu_x as f32, menu_y as f32, menu_w as f32, menu_h as f32, 8.0, menu_bg, Some(p.hairline_strong));
+
+        for (idx, (val_code, opt_label)) in opts.into_iter().enumerate() {
+            let iy = menu_y + pad_v + idx as i32 * item_h;
+            let opt_target = HitTarget::SettingsPickDropdown(dd_kind, val_code);
+            let is_selected = cur_val == val_code;
+            let is_hov = hovered == Some(&opt_target);
+            let is_kb = hovered.is_none() && state.dropdown_index == idx;
+            if is_hov || is_kb {
+                fill_rounded_rect(
+                    canvas,
+                    (menu_x + 4) as f32,
+                    (iy + 1) as f32,
+                    (menu_w - 8) as f32,
+                    (item_h - 2) as f32,
+                    6.0,
+                    p.row_selected,
+                    None,
+                );
+            }
+            let chk_x = if rtl { menu_x + 10 } else { menu_x + menu_w - 23 };
+            if is_selected {
+                icons.draw_icon(canvas, "check", p.accent, 13, chk_x, iy + 8);
+            }
+            let tx = if rtl { menu_x + 28 } else { menu_x + 12 };
+            let fg = if is_selected { p.accent } else { p.text_primary };
+            text.draw_elided(canvas, opt_label, tx, iy + 20, menu_w - 40, 12.0, fg, false, rtl, false);
+            hits.push((Rect { x: menu_x + 2, y: iy, w: menu_w - 4, h: item_h }, opt_target));
+        }
+    }
 }

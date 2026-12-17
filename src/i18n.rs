@@ -11,6 +11,21 @@ const EN_MONTHS: [&str; 12] = [
 const AR_DAYS: [&str; 7] = ["الأحد", "الإثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت"];
 const EN_DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
+/// Supported UI languages as `(code, native_label)` pairs.
+/// Adding a new language here automatically populates the Settings dropdown menu.
+pub const SUPPORTED_LANGUAGES: &[(&str, &str)] = &[
+    ("en", "English"),
+    ("ar", "العربية"),
+];
+
+pub fn language_label(code: &str) -> &'static str {
+    SUPPORTED_LANGUAGES
+        .iter()
+        .find(|(c, _)| *c == code)
+        .map(|(_, label)| *label)
+        .unwrap_or("English")
+}
+
 pub fn tr(key: &str, lang: &str) -> &'static str {
     let ar = lang == "ar";
     match key {
@@ -105,6 +120,9 @@ pub fn tr(key: &str, lang: &str) -> &'static str {
         "confirm_clear_all_title" => if ar { "مسح كل البيانات؟" } else { "Erase all data?" },
         "confirm_clear_all_body" => if ar { "سيُحذف كل ما في السجل نهائياً، بما في ذلك العناصر المثبّتة." } else { "Every item in your history will be permanently deleted, including pinned ones." },
         "confirm_clear_all_btn" => if ar { "مسح الكل" } else { "Erase everything" },
+        "confirm_quit_title" => if ar { "إنهاء ClipDeck؟" } else { "Quit ClipDeck?" },
+        "confirm_quit_body" => if ar { "سيتوقّف حفظ الحافظة واختصار الفتح حتى تشغّله مجدداً. لإخفاء النافذة فقط اضغط Esc." } else { "Clipboard history and shortcuts will stop until you open ClipDeck again. Press Esc to hide instead." },
+        "confirm_quit_btn" => if ar { "إنهاء" } else { "Quit" },
         "page_general_sub" => if ar { "المظهر وسلوك النافذة والسجل." } else { "Appearance, window behaviour and history." },
         "page_shortcuts_sub" => if ar { "انقر على اختصار ثم اضغط التركيبة الجديدة." } else { "Click a shortcut, then press the new combination." },
         "page_privacy_sub" => if ar { "كل شيء يُحفظ على جهازك فقط. لا شيء يُرسل إلى الإنترنت." } else { "Everything stays on this computer. Nothing is ever sent online." },

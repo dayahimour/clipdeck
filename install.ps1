@@ -103,13 +103,14 @@ if (($UserPath -split ";") -notcontains $InstallDir) {
     $env:Path = "$InstallDir;$env:Path"
 }
 
-# Create Start Menu shortcut
+# Create Start Menu shortcut (with Ctrl+Alt+V relaunch hotkey so even after Quit, Windows can wake ClipDeck!)
 try {
     $Wsh = New-Object -ComObject WScript.Shell
     $Sc  = $Wsh.CreateShortcut($StartMenu)
     $Sc.TargetPath = $TargetExe
-    $Sc.Arguments  = "--background"
+    $Sc.Arguments  = "--toggle"
     $Sc.WorkingDirectory = $InstallDir
+    $Sc.Hotkey = "CTRL+ALT+V"
     $Sc.Description = "ClipDeck — Fast, private clipboard manager"
     $Sc.Save()
 } catch {
