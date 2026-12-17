@@ -2,6 +2,13 @@
 
 All notable changes to **ClipDeck** will be documented in this file.
 
+## [2.0.3] - 2026-12-17
+
+### Windows Native App Icon & Start Menu Launch Fix
+- **Embedded Windows Application Icon (`clipdeck.exe` & Start Menu):** added a multi-resolution `assets/icons/clipdeck.ico` (`16×16`–`256×256`) and a zero-dependency pure-Rust `build.rs` Win32 `.res` embedder so `clipdeck.exe`, Explorer, Taskbar, and the Start Menu shortcut natively display the official ClipDeck coral logo (`install.ps1` binds `IconLocation` and notifies Windows Shell via `SHChangeNotify` for immediate icon refresh).
+- **Reliable Windows Start Menu Launch (`--show` + Foreground Activation):** added `--show` CLI flag (used by the Start Menu shortcut and bare `clipdeck.exe` launches so clicking ClipDeck always opens and raises it instead of toggling closed), transferred foreground activation privilege via `AllowSetForegroundWindow(ASFW_ANY)` before IPC wake, attached briefly via `AttachThreadInput` + `BringWindowToTop` + `SetForegroundWindow` in `Win32Host::show_popup`, and extended the Windows `FocusOut` grace period (`320 ms`) so Start Menu close animations never hide the popup.
+- **Zero Clipboard Lock Contention on Windows:** `Win32Host` now copies raw `CF_DIBV5`/`CF_DIB` bytes and calls `CloseClipboard()` immediately before PNG encoding so `.NET` / Office `OleFlushClipboard` never contends with ClipDeck.
+
 ## [2.0.2] - 2026-12-17
 
 ### Reliability Fixes (Linux X11 · Windows Clipboard · UI)

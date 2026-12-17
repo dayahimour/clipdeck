@@ -30,6 +30,7 @@ fn print_help() {
          Usage: clipdeck [OPTIONS]\n\n\
          Options:\n  \
            --toggle               Toggle the floating clipboard card\n  \
+           --show                 Show and focus the clipboard card\n  \
            --background           Start silently in the background (zero UI RAM)\n  \
            --settings             Open ClipDeck directly on the Settings view\n  \
            --pause                Pause or resume clipboard recording\n  \
@@ -582,7 +583,7 @@ fn main() -> ExitCode {
         if a.starts_with('-')
             && !matches!(
                 a.as_str(),
-                "--toggle" | "--background" | "--settings" | "--pause" | "--status" | "--quit" | "--no-autostart"
+                "--toggle" | "--show" | "--background" | "--settings" | "--pause" | "--status" | "--quit" | "--no-autostart"
             )
         {
             eprintln!("Unknown option: {a}\nRun `clipdeck --help` for usage.");
@@ -614,16 +615,35 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
 
+    #[cfg(target_os = "windows")]
+    let grant_foreground = || unsafe {
+        // Transfer our foreground-activation privilege (e.g. when launched from Windows Start Menu)
+        // to the running ClipDeck background daemon before sending the IPC wake command.
+        windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(0xFFFF_FFFF);
+    };
+    #[cfg(not(target_os = "windows"))]
+    let grant_foreground = || {};
+
     let open_settings = args.iter().any(|a| a == "--settings");
-    if open_settings && send_ipc_command("settings", None).is_some() {
-        return ExitCode::SUCCESS;
+    if open_settings {
+        grant_foreground();
+        if send_ipc_command("settings", None).is_some() {
+            return ExitCode::SUCCESS;
+        }
     }
 
     let background = args.iter().any(|a| a == "--background");
     let toggle = args.iter().any(|a| a == "--toggle");
+    let show_only = args.iter().any(|a| a == "--show");
     if !open_settings {
-        if toggle || !background {
+        if toggle {
+            grant_foreground();
             if send_ipc_command("toggle", None).is_some() {
+                return ExitCode::SUCCESS;
+            }
+        } else if show_only || !background {
+            grant_foreground();
+            if send_ipc_command("show", None).is_some() {
                 return ExitCode::SUCCESS;
             }
         } else if send_ipc_command("ping", None).is_some() {

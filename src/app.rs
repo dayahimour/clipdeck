@@ -614,6 +614,10 @@ impl AppCore {
             "show" => {
                 if !host.visible() {
                     self.toggle_popup(host);
+                } else {
+                    host.show_popup(&self.config.popup_position, self.view.margin as i32);
+                    self.shown_at = Some(Instant::now());
+                    self.needs_repaint = true;
                 }
             }
             "settings" => self.open_settings(host),
@@ -762,8 +766,12 @@ impl AppCore {
                 }
             }
             DisplayEvent::FocusOut => {
-                // Ignore transient WM/X11 focus bounces within 120 ms of mapping the popup
-                if self.shown_at.is_some_and(|t| t.elapsed() < Duration::from_millis(120)) {
+                // Ignore transient WM/X11/Start-Menu focus bounces right after mapping the popup
+                #[cfg(target_os = "windows")]
+                let grace_ms = 320;
+                #[cfg(not(target_os = "windows"))]
+                let grace_ms = 120;
+                if self.shown_at.is_some_and(|t| t.elapsed() < Duration::from_millis(grace_ms)) {
                     return;
                 }
                 self.view.ctrl_held = false;

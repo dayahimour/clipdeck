@@ -30,6 +30,7 @@ use windows_sys::Win32::System::DataExchange::{
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE};
+use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows_sys::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
@@ -46,18 +47,18 @@ use windows_sys::Win32::UI::Shell::{
     NOTIFYICONDATAW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreateIcon, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon,
-    DestroyMenu, DestroyWindow, DispatchMessageW, GetCursorPos, GetForegroundWindow, GetMessageW,
-    GetSystemMetrics, KillTimer, LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassExW,
-    SetCursor, SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow, TrackPopupMenu,
-    TranslateMessage, UpdateLayeredWindow, CS_HREDRAW, CS_VREDRAW, HCURSOR, HICON, HWND_TOPMOST,
-    IDC_ARROW, IDC_HAND, IDC_IBEAM, IDC_SIZEALL, MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG,
-    SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOW,
-    TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RIGHTALIGN, ULW_ALPHA, WM_ACTIVATE, WM_CHAR,
-    WM_CLIPBOARDUPDATE, WM_COMMAND, WM_CONTEXTMENU, WM_DESTROY, WM_HOTKEY, WM_KEYDOWN, WM_KEYUP,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NULL, WM_RBUTTONDOWN,
-    WM_RBUTTONUP, WM_SETCURSOR, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WM_USER, WNDCLASSEXW,
-    WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    AppendMenuW, BringWindowToTop, CreateIcon, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
+    DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW, GetCursorPos, GetForegroundWindow,
+    GetMessageW, GetSystemMetrics, GetWindowThreadProcessId, KillTimer, LoadCursorW, PostMessageW,
+    PostQuitMessage, RegisterClassExW, SetCursor, SetForegroundWindow, SetTimer, SetWindowPos,
+    ShowWindow, TrackPopupMenu, TranslateMessage, UpdateLayeredWindow, CS_HREDRAW, CS_VREDRAW,
+    HCURSOR, HICON, HWND_TOPMOST, IDC_ARROW, IDC_HAND, IDC_IBEAM, IDC_SIZEALL, MF_GRAYED,
+    MF_SEPARATOR, MF_STRING, MSG, SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE, SWP_NOSIZE,
+    SWP_NOZORDER, SW_HIDE, SW_SHOW, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RIGHTALIGN, ULW_ALPHA,
+    WM_ACTIVATE, WM_CHAR, WM_CLIPBOARDUPDATE, WM_COMMAND, WM_CONTEXTMENU, WM_DESTROY, WM_HOTKEY,
+    WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NULL,
+    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WM_USER,
+    WNDCLASSEXW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use crate::app::{AppCore, PlatformHost, TrayAction, ALT_MASK, CTRL_MASK, SHIFT_MASK, SUPER_MASK};
@@ -271,10 +272,11 @@ impl Win32Host {
         }
     }
 
-    fn read_dib_as_png(max_img_bytes: usize) -> Option<Vec<u8>> {
+    /// Copy raw CF_DIBV5 or CF_DIB bytes out of the clipboard quickly so we can CloseClipboard()
+    /// immediately (< 0.1 ms) and run PNG encoding outside the Win32 clipboard lock (preventing
+    /// contention with .NET / Office OleFlushClipboard!).
+    fn copy_dib_raw(max_img_bytes: usize) -> Option<Vec<u8>> {
         unsafe {
-            // Try CF_DIBV5 first (preserves true alpha & explicit bitmasks), then fall back to CF_DIB
-            // (which Windows synthesizes automatically from CF_BITMAP / PrintScreen / Snipping Tool).
             for fmt in [CF_DIBV5, CF_DIB] {
                 if IsClipboardFormatAvailable(fmt) == 0 {
                     continue;
@@ -291,12 +293,9 @@ impl Win32Host {
                 if p.is_null() {
                     continue;
                 }
-                let dib_bytes = std::slice::from_raw_parts(p, sz);
-                let png_opt = dib_to_png(dib_bytes);
+                let raw = std::slice::from_raw_parts(p, sz).to_vec();
                 GlobalUnlock(h);
-                if png_opt.is_some() {
-                    return png_opt;
-                }
+                return Some(raw);
             }
             None
         }
@@ -370,9 +369,10 @@ impl Win32Host {
                 }
             }
             if save_images && has_dib && !has_text {
-                if let Some(png_data) = Self::read_dib_as_png(max_img_bytes) {
+                if let Some(raw_dib) = Self::copy_dib_raw(max_img_bytes) {
                     CloseClipboard();
-                    return Some(DisplayEvent::ClipboardCaptured(ClipboardPayload::Png(png_data)));
+                    return dib_to_png(&raw_dib)
+                        .map(|png_data| DisplayEvent::ClipboardCaptured(ClipboardPayload::Png(png_data)));
                 }
             }
             if has_text {
@@ -394,9 +394,10 @@ impl Win32Host {
                 }
             }
             if save_images && has_dib {
-                if let Some(png_data) = Self::read_dib_as_png(max_img_bytes) {
+                if let Some(raw_dib) = Self::copy_dib_raw(max_img_bytes) {
                     CloseClipboard();
-                    return Some(DisplayEvent::ClipboardCaptured(ClipboardPayload::Png(png_data)));
+                    return dib_to_png(&raw_dib)
+                        .map(|png_data| DisplayEvent::ClipboardCaptured(ClipboardPayload::Png(png_data)));
                 }
             }
             CloseClipboard();
@@ -515,9 +516,23 @@ impl PlatformHost for Win32Host {
             y = y.clamp(min_y, max_y);
             self.win_x = x;
             self.win_y = y;
+            // Attach briefly to the current foreground thread so Windows reliably raises & focuses
+            // our layered popup even when woken from the Start Menu, Tray, or a global hotkey.
+            let fg = GetForegroundWindow();
+            let fg_tid = if !fg.is_null() {
+                GetWindowThreadProcessId(fg, ptr::null_mut())
+            } else {
+                0
+            };
+            let my_tid = GetCurrentThreadId();
+            let attached = fg_tid != 0 && fg_tid != my_tid && AttachThreadInput(my_tid, fg_tid, 1) != 0;
             SetWindowPos(self.hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOSIZE);
             ShowWindow(self.hwnd, SW_SHOW);
+            BringWindowToTop(self.hwnd);
             SetForegroundWindow(self.hwnd);
+            if attached {
+                AttachThreadInput(my_tid, fg_tid, 0);
+            }
             self.visible = true;
         }
     }
@@ -1147,6 +1162,8 @@ pub fn run_native_app(show_on_start: bool, open_settings_on_start: bool) -> Resu
         // Opt into crisp per-monitor HiDPI rendering on Windows 10/11 (no blurry scaling!)
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let hinst = GetModuleHandleW(ptr::null());
+        let hicon_big = create_tray_hicon(32, false);
+        let hicon_sm = create_tray_hicon(16, false);
         let wc = WNDCLASSEXW {
             cbSize: size_of::<WNDCLASSEXW>() as u32,
             style: CS_HREDRAW | CS_VREDRAW,
@@ -1154,12 +1171,12 @@ pub fn run_native_app(show_on_start: bool, open_settings_on_start: bool) -> Resu
             cbClsExtra: 0,
             cbWndExtra: 0,
             hInstance: hinst,
-            hIcon: ptr::null_mut(),
+            hIcon: hicon_big,
             hCursor: LoadCursorW(ptr::null_mut(), IDC_ARROW),
             hbrBackground: ptr::null_mut(),
             lpszMenuName: ptr::null(),
             lpszClassName: class_name.as_ptr(),
-            hIconSm: ptr::null_mut(),
+            hIconSm: hicon_sm,
         };
         RegisterClassExW(&wc);
 

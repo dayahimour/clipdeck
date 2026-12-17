@@ -103,16 +103,22 @@ if (($UserPath -split ";") -notcontains $InstallDir) {
     $env:Path = "$InstallDir;$env:Path"
 }
 
-# Create Start Menu shortcut (with Ctrl+Alt+V relaunch hotkey so even after Quit, Windows can wake ClipDeck!)
+# Create Start Menu shortcut (with embedded official icon, --show, and Ctrl+Alt+V relaunch hotkey)
 try {
     $Wsh = New-Object -ComObject WScript.Shell
     $Sc  = $Wsh.CreateShortcut($StartMenu)
     $Sc.TargetPath = $TargetExe
-    $Sc.Arguments  = "--toggle"
+    $Sc.Arguments  = "--show"
     $Sc.WorkingDirectory = $InstallDir
+    $Sc.IconLocation = "$TargetExe,0"
     $Sc.Hotkey = "CTRL+ALT+V"
     $Sc.Description = "ClipDeck - Fast, private clipboard manager"
     $Sc.Save()
+    # Notify Windows Shell so Explorer & Start Menu refresh the icon cache immediately
+    try {
+        Add-Type -Namespace ClipDeckShell -Name Native -MemberDefinition '[DllImport("shell32.dll")] public static extern void SHChangeNotify(int e, int f, IntPtr i1, IntPtr i2);' -ErrorAction SilentlyContinue
+        [ClipDeckShell.Native]::SHChangeNotify(0x08000000, 0x0000, [IntPtr]::Zero, [IntPtr]::Zero)
+    } catch {}
 } catch {
     Write-Warning "Could not create Start Menu shortcut: $_"
 }

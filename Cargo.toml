@@ -1,6 +1,6 @@
 [package]
 name = "clipdeck"
-version = "2.0.2"
+version = "2.0.3"
 edition = "2021"
 description = "ClipDeck — Fast, private, zero-GPU, keyboard-first clipboard manager for Linux, Windows, and macOS in pure Rust"
 license = "MIT"

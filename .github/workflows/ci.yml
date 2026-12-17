@@ -78,6 +78,28 @@ jobs:
                 throw "PowerShell syntax error in ${f}: $($errs | Out-String)"
               }
             }
+            # 1b. Verify embedded PE application icon resource inside clipdeck.exe
+            Add-Type -AssemblyName System.Drawing
+            $exeFull = (Resolve-Path '.\target\release\clipdeck.exe').Path
+            $ico = [System.Drawing.Icon]::ExtractAssociatedIcon($exeFull)
+            if ($null -eq $ico -or $ico.Width -lt 16) {
+              throw "Embedded Windows application icon missing from clipdeck.exe"
+            }
+            $bmp = $ico.ToBitmap()
+            $hasCoral = $false
+            for ($y = 0; $y -lt $bmp.Height -and -not $hasCoral; $y++) {
+              for ($x = 0; $x -lt $bmp.Width; $x++) {
+                $px = $bmp.GetPixel($x, $y)
+                if ($px.A -gt 200 -and $px.R -gt 200 -and $px.G -gt 80 -and $px.G -lt 160 -and $px.B -lt 110) {
+                  $hasCoral = $true; break
+                }
+              }
+            }
+            $bmp.Dispose(); $ico.Dispose()
+            if (-not $hasCoral) {
+              throw "Extracted icon from clipdeck.exe did not match ClipDeck coral brand icon"
+            }
+            Write-Host "Verified embedded ClipDeck coral PE icon inside clipdeck.exe!"
             # 2. Run native benchmark & render UI PNGs using real Windows fonts
             # Note: pipe to Out-Host so PowerShell waits synchronously for GUI-subsystem clipdeck.exe!
             New-Item -ItemType Directory -Force -Path ci-screens | Out-Null
