@@ -1,6 +1,8 @@
 <p align="center">
-  <img src="assets/readme/hero.png" alt="ClipDeck — the clipboard manager Linux deserved" width="100%">
+  <img src="assets/clipdeck.svg" alt="ClipDeck logo" width="96" height="96">
 </p>
+
+<h1 align="center">ClipDeck</h1>
 
 <p align="center">
   <a href="https://github.com/dayahimour/clipdeck/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/dayahimour/clipdeck/actions/workflows/ci.yml/badge.svg"></a>
@@ -109,6 +111,10 @@ ClipDeck started from a daily Linux annoyance: copy something, copy something el
 The link cleaner came next. Sharing posts from X meant every link carried `?s=20&t=…`; YouTube adds `?si=`, Instagram `?igsh=`. A [web tool](https://dayahimour.org/en/link-cleaner/) already existed for that — since ClipDeck sees every copy anyway, it cleans links before you even paste them.
 
 In **v2.0**, ClipDeck was rewritten from the ground up in **pure Rust** with a custom zero-GPU direct-to-SHM engine shared across **Linux (X11/Wayland)**, **Windows (Win32)**, and **macOS (AppKit)**: **~2.0 MB** private memory (`USS`) and **940 KB** anonymous heap at idle, **1 OS thread**, **0% idle CPU**, **~14 µs** AVX2 Arabic+English search, tear-free double-buffered rendering (**~489 FPS** warm), native XKB/IME multi-layout typing, hardware cursors, tray thumbnails, and floating hover previews for long text and images.
+
+<p align="center">
+  <img src="assets/readme/hero.png" alt="ClipDeck 2.0 — pure Rust clipboard manager for Linux, Windows, and macOS" width="100%">
+</p>
 
 ---
 

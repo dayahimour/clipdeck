@@ -1,8 +1,10 @@
 <div dir="rtl">
 
 <p align="center">
-  <img src="assets/readme/hero.png" alt="ClipDeck" width="100%">
+  <img src="assets/clipdeck.svg" alt="شعار ClipDeck" width="96" height="96">
 </p>
+
+<h1 align="center">ClipDeck</h1>
 
 <p align="center">
   <a href="https://github.com/dayahimour/clipdeck/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/dayahimour/clipdeck/actions/workflows/ci.yml/badge.svg"></a>
@@ -111,6 +113,10 @@ cd clipdeck
 ثم جاء منظّف الروابط. مشاركة المنشورات من X كانت تعني أن كل رابط يحمل `?s=20&t=…`، ويوتيوب يضيف `?si=`، وإنستغرام `?igsh=`. كانت هناك [أداة ويب](https://dayahimour.org/ar/link-cleaner/) لهذا الغرض أصلاً — وبما أن ClipDeck يرى كل ما تنسخه، صار ينظّف الروابط قبل أن تلصقها.
 
 وفي الإصدار **v2.0** أُعيد بناء ClipDeck بالكامل من الصفر بلغة **Rust النقية** وبمحرك رسم مباشر إلى الذاكرة المشتركة بدون GPU ومشترك بين **لينكس (X11/Wayland)** و**ويندوز (Win32)** و**ماك (AppKit)**: نحو **2.0 ميجابايت** ذاكرة خاصة (`USS`) و**940 كيلوبايت** كومة ذاكرة في الخمول، **خيط نظام واحد**، **0.0% معالج في الخمول**، بحث عربي بـ AVX2 خلال **~14 ميكروثانية**، رسم مزدوج الذاكرة بلا ارتعاش (**~489 إطار/ثانية**)، دعم كامل لتخطيطات لوحة المفاتيح العربية والفرنسية (`XKB`/`IME`)، مؤشرات فأرة أصلية، صور مصغّرة في شريط النظام، ومعاينة عائمة فورية للنصوص الطويلة والصور.
+
+<p align="center">
+  <img src="assets/readme/hero.png" alt="ClipDeck 2.0" width="100%">
+</p>
 
 ---
 
